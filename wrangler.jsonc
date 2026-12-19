@@ -1,0 +1,53 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "geometry-board",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // custom domain — the user's zone 348349.xyz lives on Cloudflare
+  "routes": [
+    {
+      "pattern": "geogebra.348349.xyz",
+      "custom_domain": true
+    }
+  ],
+  // Next.js app deployed via @opennextjs/cloudflare (Workers with static assets)
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    // 每次发送 AI 作图请求消耗的积分(在 /api/llm-proxy 扣除)
+    "DRAW_COST": "10",
+    // comma-separated emails granted access to /admin (empty = no admins)
+    "ADMIN_EMAILS": "497070928@qq.com",
+    // Turnstile site key (public). When set together with the
+    // TURNSTILE_SECRET_KEY secret, the login/register form shows a Turnstile
+    // widget. Remember to add this hostname to your Turnstile widget config.
+    "TURNSTILE_SITE_KEY": "",
+    // mail provider for verification codes / password reset:
+    // "cloudflare" (send_email binding) | "resend" | "smtp"
+    "MAIL_PROVIDER": "resend",
+    // 348349.xyz 已在 Resend 验证通过(2026-12-19 API 发信实测成功)
+    "MAIL_FROM": "no-reply@348349.xyz",
+    // DeepSeek(OpenAI 兼容)— Key 走 DEEPSEEK_API_KEY secret,不进浏览器
+    "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
+    "DEEPSEEK_MODEL": "deepseek-flash"
+  },
+  // Cloudflare Email Service — outbound mail for verification/reset codes.
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DATABASE",
+      "database_name": "geometry-board-db",
+      "database_id": "f58de5ef-9e55-4da5-89e2-5dd36f4cd8d3"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

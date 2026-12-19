@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1725503601816,
+      "tag": "0000_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797660081762,
+      "tag": "0001_pretty_bushwacker",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797662435787,
+      "tag": "0002_amused_blue_shield",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797665211380,
+      "tag": "0003_daily_george_stacy",
+      "breakpoints": true
+    }
+  ]
+}

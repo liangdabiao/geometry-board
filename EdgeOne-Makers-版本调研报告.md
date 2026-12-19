@@ -148,3 +148,22 @@
 - [EdgeOne Pages/KV/Functions 实战笔记](https://blog.yanqingshan.com/232.html)
 - [EdgeOne Makers 零成本上线案例(CSDN)](https://blog.csdn.net/Mrxiao_bo/article/details/163158948)
 - 本仓库参考项目实践:`Geogebra-WebChat` CLAUDE.md / 部署日志 / EdgeOne 线上站点
+
+
+---
+
+## 🔔 结论修正(2026-12-19 深入核实后)
+
+原报告第三节曾建议用 EdgeOne 内置 PostgreSQL。**深入核实后发现不可行**:内置 PG 的
+`@edgeone/makers-pg` SDK 是 **PostgREST 风格的实体 API**(`db.from(table).select(cols)`),不支持原生 SQL、无参数绑定、无事务文档——**Drizzle ORM(以及 NextAuth 的 DrizzleAdapter)无法对接**。
+
+**最终选定:Turso(libSQL HTTP 模式)**——SQLite 亲兄弟,优势:
+- `schema.ts` 与全部迁移 SQL **原样复用**(SQLite 方言不变)
+- Drizzle 官方驱动 `drizzle-orm/libsql`(HTTP 模式)在 Cloudflare Workers 与 EdgeOne Node
+  Functions 上都可用
+- Auth.js DrizzleAdapter 直接认它是 SQLite
+- 免费档(500 库/5GB/10 亿行读·月)绰绰有余
+
+代码已落地:src/server/db/index.ts 按 `DB_DRIVER` 环境变量切换 d1 / libsql 双驱动;
+EdgeOne 版使用**独立的 Turso 数据库**(与 CF 版 D1 数据完全隔离,符合既定策略)。
+EdgeOne 内置 PostgreSQL 仍可用于未来需要关系型高级特性(行级权限等)的场景,届时可单独评估。

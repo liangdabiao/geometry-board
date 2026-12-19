@@ -1,169 +1,140 @@
-# 调研报告:geometry-board(几何画板)的 EdgeOne Makers 版本可行性
+# 调研报告 v2:geometry-board 的 EdgeOne Makers 原生版本(定稿)
 
-> 调研日期:2026-12-19 | 结论:**可以做,且性价比很高**——但有一个合规前提(备案)和一个数据库决策需要你拍板。
-> 本报告基于腾讯云官方文档、EdgeOne Pages 官方资源、社区实战文章与参考项目(GeoGebra-WebChat)在 EdgeOne 上的既有实践。
-
----
-
-## 一、结论摘要(TL;DR)
-
-1. **可行性:高。** EdgeOne Pages 已原生支持 **Next.js 全栈**(SSR/ISR/SSG/API 路由/middleware,支持 Next 13.5–16,本项目 Next 15.5.2 落在范围内),且参考项目 GeoGebra-WebChat 的核心机制(大静态资源托管、SSE 流式代理、Makers AI 网关图片读题)**已经在 EdgeOne 上被验证过**。
-2. **最大的改造点只有一个:数据库。** D1 是 Cloudflare 专属,EdgeOne 上没有。推荐用 **Turso(libSQL,SQLite 亲儿子,HTTP 直连)** 替换——Drizzle ORM 只换连接驱动,全部迁移 SQL 原样复用,代码改动集中在 `src/server/db/index.ts` 一个文件。
-3. **额外红利:** 走 EdgeOne Makers 内置 AI 网关(`@makers/deepseek-v4-flash`,**每月 50 万 token 限时免费**)可以让 AI 作图零成本,替代/兜底你的 DeepSeek 付费 Key;且 EdgeOne 节点对**国内用户访问速度**显著优于 Cloudflare。
-4. **两个必须拍板的点:** ① 自定义域名在国内 EdgeOne 节点加速通常要求 **ICP 备案**(348349.xyz 是否备案?);② 数据策略选「Turso 统一库(双平台账号互通)」还是「双库独立(国内/海外数据分离)」。
+> 调研日期:2026-12-19(基于 `@edgeone/makers` CLI v1.0.2 与 `@edgeone/makers-pg` v0.0.2 源码包的逐行核实)
+> 结论:**可以做,而且应该做成 EdgeOne 原生架构**——前端 SPA + 云函数 + 内置 PostgreSQL,数据与 CF 版完全独立。
 
 ---
 
-## 二、EdgeOne Makers 平台能力盘点(调研所得)
+## 一、重要修正(v1 报告的两个错误结论)
 
-| 能力 | 现状 | 来源 |
+1. ~~"EdgeOne 无内置 SQL 数据库"~~ → **错误**。EdgeOne Makers 提供内置 **PostgreSQL**(托管关系型数据库,免费档单库 100MB 起,支持事务/关联查询/RLS 行级安全),并且**新 CLI `@edgeone/makers` 提供完整的 `makers db` 管理命令**(建库/绑库/跑 SQL/凭证管理)。
+2. ~~"需要 Turso 外接"~~ → **不再需要**。内置 PG 通过 `@edgeone/makers-pg` SDK 访问(绑定数据库后自动注入 `{ALIAS}_URL / _PUBLISHABLE_KEY / _SECRET_KEY` 环境变量),**零外部注册、零外部依赖**。
+
+v1 中发现的限制依然成立(如实保留):`makers-pg` SDK 是 **PostgREST 风格实体 API**(非原生 SQL 驱动),Drizzle 无法直接对接 → 数据层改为 `makers-pg` 客户端 + 少量 PG RPC 函数(复杂统计),详见第四节。
+
+---
+
+## 二、EdgeOne Makers 平台能力(已核实)
+
+| 能力 | 详情 |
+|---|---|
+| Next.js 全栈 | 支持 Next 13.5–16(SSR/ISR/SSG/API 路由/middleware)——但本方案**不采用 Next.js**,见下 |
+| 云函数 | `cloud-functions/` 文件路由(JS/TS/Python/Go 运行时),本地 `makers dev` 一体调试(8088 端口) |
+| 内置 PostgreSQL | `makers db create/bind/sql`;`@edgeone/makers-pg` SDK:全 CRUD + 过滤器 + 外键嵌套查询 + `rpc()` + **RLS + 平台 JWT(`auth.uid()`)** |
+| Makers AI 网关 | `ai-gateway.edgeone.link/v1` + `MAKERS_MODELS_KEY`;`@makers/deepseek-v4-flash` 限时免费,**50 万 token/月**(按账号共享) |
+| 免费配额 | 云函数 100 万次/月;Agents/Sandbox 10 万 GB-s/月;KV/Blob/PG 各有配额 |
+| CLI | `makers login` (浏览器或 `-t token`) / `link` / `env set -e production` / `deploy` / `db *` |
+| Git CI | push 到 Git 远端可触发自动构建部署(可选) |
+| 一键部署 | README 可放"一键 EdgeOne Makers 部署"按钮(参考项目同款) |
+
+---
+
+## 三、为什么用"SPA + 云函数"而不是 Next.js
+
+参考项目(GeoGebra-WebChat)就是这个架构,已被 EdgeOne 线上验证;且本项目特征完全匹配:
+
+| 考量 | SPA + 云函数 | Next.js 全栈 |
 |---|---|---|
-| Next.js 全栈 | 原生支持 **SSG/SSR/ISR/CSR + API 路由**,零配置部署,支持 **Next 13.5–16** | EdgeOne 官方框架指南 |
-| 函数形态 | **Node Functions**(完整 Node.js 运行时,可用 npm 生态)+ **Edge Functions**(边缘 V8) | Pages Functions 概览 |
-| Middleware | 支持 Next.js 12+ Middleware 与 Next 16 Proxy 两种写法,边缘执行 | 官方更新日志 |
-| Makers 免费配额 | Cloud Functions **100 万次/月**;Agents/Sandbox **10 万 GB-s/月**;**内置模型 50 万 token/月**;KV 存储配额 | 免费版配额详解 |
-| Makers AI 网关 | `https://ai-gateway.edgeone.link/v1` + `MAKERS_MODELS_KEY`,内置模型 `@makers/deepseek-v4-flash`(**限时免费**,参考项目默认用它做图片读题) | 腾讯云文档 + 参考项目实践 |
-| KV 存储 | 边缘 KV(服务绑定方式访问,变量名绑定后需重新部署) | 官方文档 |
-| CLI | `edgeone makers dev`(前端+云函数一体,8088)/ `makers deploy` / `makers env set KEY VALUE -e production` | 参考项目实践 |
-| SSE 流式 | 参考项目的 LLM 代理已在 EdgeOne 线上验证过 SSE 流式透传可行(有已知的 hop-by-hop 头坑,参考项目已解决并沉淀) | 参考项目 CLAUDE.md |
+| 部署形态 | 静态 SPA + 函数,参考项目同款 ✅ | 平台新特性,可行但属"重"路径 |
+| 登录体系 | 自研轻量 auth(JWT + PBKDF2,约 200 行)| NextAuth 移植到非 CF 平台的适配成本 |
+| SEO 需求 | 工具类产品,落地页静态即可 | 需要 SSR 才有意义 |
+| 与 CF 版代码复用 | **draw-workspace 等纯客户端 React 组件几乎直接复用**(CF 版本来就是纯客户端实现)| 需剥离 server actions |
+| 框架依赖 | Vite + React 19(轻) | Next 全家桶(重) |
+| 国内速度 | EdgeOne 国内节点(备案域名)✅ | 同 |
 
-**已有的最强证据:参考项目 GeoGebra-WebChat 本身就是"EdgeOne 架构"的成功案例**——纯静态 SPA + 云函数代理 + 50MB 级静态资源 + Makers 网关图片读题,全部在 EdgeOne 上跑通并已绑定自定义域名。
+**决策:Vite + React 19 SPA + `cloud-functions/api/*` 文件路由函数。**
 
 ---
 
-## 三、本项目(geometry-board)硬依赖 × EdgeOne 对照
-
-| 本项目依赖 | EdgeOne 对应方案 | 可行性 | 改造量 |
-|---|---|---|---|
-| Next.js 15.5.2 SSR + API 路由(force-dynamic 页面) | Next.js 全栈原生支持(13.5–16) | ✅ 高 | 几乎为零 |
-| D1(用户/积分/作品 7 张表) | **Turso**(libSQL HTTP 模式,drizzle 换驱动)或 EdgeOne KV(不推荐做关系数据) | ✅ 高 | 小(单文件) |
-| Drizzle ORM + 迁移 SQL | Turso 兼容 SQLite 语法,迁移 SQL **原样复用** | ✅ 高 | 近零 |
-| NextAuth v5(JWT cookie + route handlers) | Node Functions 完整 Node 运行时 | ✅ 高(需 M1 实测) | 几乎为零 |
-| Web Crypto(PBKDF2/HMAC) | Node/Edge 运行时均内置 crypto.webcrypto | ✅ 高 | 零 |
-| Resend 邮件 / Turnstile 校验 | 纯 HTTP 出站调用 | ✅ 高 | 零 |
-| GeoGebra 5.0 内嵌资源(50MB 静态) | EdgeOne Pages 静态托管 | ✅ 高 | 零 |
-| SSE 流式代理(/api/llm-proxy) | Node Functions / 云函数,参考项目已验证 | ✅ 高 | 小 |
-| 图片读题(deepseek-flash) | 自带 DeepSeek Key 原样可用;**或切 Makers 网关内置模型**(免费 token) | ✅ 高 | 可选 |
-| wrangler 部署流水线 | `edgeone makers deploy` CLI(参考项目已有部署日志可循) | ✅ 高 | 换命令 |
-
-**结论:没有任何一个硬依赖在 EdgeOne 上无解。**
-
----
-
-## 四、可选方案对比
-
-### 方案 A:同代码双平台部署,数据库统一用 Turso(推荐)
+## 四、原生版系统架构
 
 ```
-一份代码(geometry-board)
-├── Cloudflare Workers 版(cf-stack 之外的 geometry-board Worker,已上线)
-│     └── D1 ❌ 改连 Turso(HTTP 模式,Workers 上可用)
-└── EdgeOne Pages 版(edgeone makers deploy,国内访问快)
-      └── Turso ✅
-数据:两个平台共用同一个 Turso 库 → 账号/积分/作品完全互通
+┌─ EdgeOne Pages 静态托管 ────────────────────────────┐
+│ Vite + React 19 SPA(dist/)                         │
+│  ├─ 落地页(营销)                                  │
+│  ├─ /draw 画板工作台(React 组件,复用 CF 版实现)   │
+│  │    ├─ GeoGebra 5.0 web3d 内嵌(public/geogebra)  │
+│  │    ├─ AI 工具循环(浏览器内,ai SDK)             │
+│  │    └─ 图片读题 / 导出全家桶 / 单条删除           │
+│  ├─ /drawings 作品库 / /settings 设置              │
+│  └─ 登录/注册卡片(Turnstile 可选)                 │
+└──────────────┬──────────────────────────────────────┘
+               │ fetch(同源,HttpOnly Cookie 自动携带)
+┌──────────────▼──────────────────────────────────────┐
+│ cloud-functions/api/*(文件路由云函数)              │
+│ ├─ auth/register   注册(Turnstile+验证码+PBKDF2)  │
+│ ├─ auth/login      登录(校验→ 签发 JWT Cookie)     │
+│ ├─ auth/oauth/*    Google/GitHub 授权码流程         │
+│ ├─ auth/reset      忘记密码                         │
+│ ├─ drawings/*      作品 CRUD(-makers-pg 客户端)    │
+│ ├─ points/*        余额/流水/管理调整               │
+│ ├─ admin/*         统计(RPC 聚合函数)/规则         │
+│ └─ llm-proxy       AI 网关代理(扣 10 积分→转发)    │
+│     Key: MAKERS_MODELS_KEY(免费)或 DEEPSEEK_KEY    │
+└──────────────┬──────────────────────────────────────┘
+               │ @edgeone/makers-pg
+┌──────────────▼──────────────────────────────────────┐
+│ EdgeOne Makers PostgreSQL(内置,独立于 CF 版)      │
+│ ├─ users(email/name/password_hash/role)            │
+│ ├─ oauth_accounts / verification_codes              │
+│ ├─ drawings(ggb_data/thumb/title)                  │
+│ ├─ points_ledger(不可变流水)+ points_config        │
+│ └─ RPC: admin_stats() 等统计聚合                    │
+└─────────────────────────────────────────────────────┘
 ```
 
-- 优点:一个代码库、一份用户数据、双平台互为容灾;国内用户走 EdgeOne 快,海外走 CF。
-- 代价:D1 → Turso 迁移(导出 D1 数据导入 Turso,一次性脚本);数据库抽象层按 `process.env.DB_DRIVER` 切换 drizzle 驱动(`drizzle-orm/d1` ↔ `drizzle-orm/libsql`),业务代码零改动(都走 `getDb()` 封装)。
-- 额外收益:EdgeOne Makers 内置模型 50 万 token/月免费 → 可把 AI 推理配置成"Makers 免费 → DeepSeek 兜底"两级。
+### 认证设计(自研轻量 auth,与 CF 版 NextAuth 体验对齐)
 
-### 方案 B:双库独立运营(国内版/海外版数据分离)
+- **密码**:PBKDF2-SHA256 加盐(Web Crypto,边缘函数可用)
+- **会话**:登录成功签发 **HS256 JWT**,写入 `HttpOnly + Secure + SameSite=Lax` Cookie(7 天);前端 fetch 同源自动携带;每个 API 函数验签(中间件式封装)
+- **OAuth(Google/GitHub)**:云函数实现授权码流程——`/api/auth/oauth/google` 302 跳授权页 → 回调函数换 token → 拉用户信息 → upsert 用户 → 签发 JWT Cookie(复用现有 Google/GitHub 应用,回调地址改为 liangdabiao.com 域名)
+- **Turnstile**:注册/登录函数先 siteverify(可选,配置即启用)
+- **数据隔离**: drawings/points 查询一律带 `userId = JWT.sub` 过滤(应用层);可选增强:RLS + makers-pg 的 `accessToken()` 用户级 JWT(数据库层强制)
 
-- EdgeOne 版连 Turso(独立库),CF 版继续 D1——不迁移数据,改动最小。
-- 缺点:同一用户在两个站的账号/积分/作品互不相通,运营上是两个产品。
+### 与 CF 版的功能对齐清单
 
-### 方案 C:CF 主站不变,EdgeOne 只做静态镜像
-
-- 仅把构建产物(含 50MB GeoGebra)镜像到 EdgeOne 做 CDN 加速,AI/账户仍走 CF。
-- 缺点:国内访问 API 仍受 Cloudflare 连通性影响,收益打折。
-
-**推荐:方案 A**。理由:数据库抽象层本项目已就位(`getDb()` 单点封装),Turso 免费档(500 库/5GB/10 亿行读·月)绰绰有余,且"账号互通"是双平台部署的正确语义。
-
----
-
-## 五、迁移工作清单(方案 A)
-
-| # | 任务 | 说明 | 工作量 |
-|---|---|---|---|
-| 1 | Turso 建库 | turso CLI 创建 + 生成 auth token;或用 Turso 平台 | 10 分钟 |
-| 2 | 数据迁移脚本 | 从 D1 导出(`wrangler d1 export`)→ 转换为 Turso 可执行的 SQL(libSQL 兼容)→ 导入 | 30 分钟 |
-| 3 | 数据库驱动抽象 | `db/index.ts` 按 `DB_DRIVER=d1|libsql` 选择 `drizzle-orm/d1`(绑定时)或 `drizzle-orm/libsql`(HTTP);`db:generate/migrate` 流程不变 | 30 分钟 |
-| 4 | NextAuth 复核 | JWT 会话策略与 adapter 在 EdgeOne Node Functions 下的端到端实测(注册/登录/验证码) | 30 分钟 |
-| 5 | EdgeOne 项目配置 | `edgeone.json`、Next.js 构建接入(`opennextjs` 不用于 EdgeOne,走其原生 Next 适配)、`makers env set` 写入全部 vars/secrets | 30 分钟 |
-| 6 | llm-proxy 双网关 | AI 网关配置化:`AI_PROVIDER=deepseek|edgeone-makers`;Makers 模式下 baseURL/Key 用 `MAKERS_MODELS_KEY` + 内置网关(免费 token) | 30 分钟 |
-| 7 | 部署 + 域名 | `edgeone makers deploy`;自定义域名 `geogebra-edge.348349.xyz`(注意备案前提) | 15 分钟 |
-| 8 | 端到端验收 | 注册(邮箱验证码)→ 登录 → 画图(积分扣减)→ 作品库 → 管理后台 | 30 分钟 |
-
-**总计约 3–4 小时**(含实测排错余量)。
-
----
-
-## 六、风险与合规(必读)
-
-| 风险 | 等级 | 说明/对策 |
+| 功能 | CF 版实现 | EdgeOne 原生版实现 |
 |---|---|---|
-| **ICP 备案** | 🔴 高 | 腾讯云 EdgeOne **国内节点**加速自定义域名通常要求域名已 ICP 备案;`348349.xyz` 若未备案:① 使用 EdgeOne Pages 默认域名(`*.edgeone.app`)无需备案但品牌感弱;② 或走 EdgeOne 国际可用区(速度仍优于 CF 在国内的表现,但非国内最优)。**请先确认 348349.xyz 的备案状态再定域名策略。** |
-| Auth.js 兼容细节 | 🟡 中 | NextAuth v5 beta 在非 Vercel 平台偶有 cookie/流式行为差异;M1 首要任务就是端到端实测登录。参考项目证明 SSE/大请求没问题,Auth.js 风险集中在少数边缘运行时行为 |
-| Makers 网关视觉能力 | 🟡 中 | `@makers/deepseek-v4-flash` 的图片读题能力以参考项目实践为准(README 声称可用);若切网关后读题异常,回退自带 DeepSeek Key(`deepseek-flash`) |
-| 免费额度共享 | 🟡 中 | Makers 内置模型 50 万 token/月**按账号共享所有项目**——参考项目与你其它 EdgeOne 项目的用量会互相挤占 |
-| 双部署漂移 | 🟢 低 | 同代码双平台,后续发版需同时部署两边(CI 可自动化) |
+| 三种登录 | NextAuth v5 | 自研 auth 函数(JWT)|
+| 注册邮箱验证码 | Resend + verificationToken 表 | Resend + verification_codes 表 |
+| 忘记密码 | /forgot-password + 验证码 | 同(接口改函数)|
+| 积分系统 | points_ledger(D1) | points_ledger(PG)|
+| 画板自动保存 | /api/drawings(drizzle)| /api/drawings 函数(makers-pg)|
+| 作品库/单条删除 | /drawings + API | /drawings 页面 + 函数 |
+| AI 扣费 | llm-proxy 扣 10 积分 | llm-proxy 函数扣 10 积分 |
+| 管理后台 | /admin(服务端查询)| /admin 页面 + admin 函数(RPC 统计)|
+| AI 模型 | DeepSeek Key | **Makers 网关免费 token(默认)/ DeepSeek 兜底** |
 
 ---
 
-## 七、成本对比(迁移后)
+## 五、与 CF 版的关系
 
-| 资源 | Cloudflare 版(现状) | EdgeOne 版(新增) |
+- **数据完全独立**(独立 PG 库)——按既定决策
+- **前端组件高度复用**:draw-workspace / login-card / 落地页 / 设置页均为纯客户端 React,迁入 SPA 改动极小(server actions → fetch API)
+- **两个站并行运营**:CF 版(geogebra.348349.xyz,海外/备用)+ EdgeOne 版(liangdabiao.com 域名,国内主推)
+
+---
+
+## 六、实施里程碑
+
+| 阶段 | 内容 | 预计 |
 |---|---|---|
-| 托管/请求 | Workers 免费档:10 万请求/天 | Makers 免费:函数 100 万次/**月** |
-| 数据库 | D1:500 万行读/天 | Turso 免费档:10 亿行读/月 |
-| AI 推理 | Workers AI:10,000 Neurons/天;DeepSeek Key 按量付费 | Makers 网关:**50 万 token/月免费**;DeepSeek Key 兜底 |
-| 邮件/验证码 | Resend 3000 封/月 | 同一份 Resend 配置复用 |
-| 访问速度 | 国内一般(workers.dev 不可达,自定义域可用) | **国内显著更快**(EdgeOne 国内节点,备案前提下) |
+| **M1 骨架移植** | Vite + React 19 + Tailwind 项目、`makers init`、GeoGebra 资产与画板组件复用、`/api/llm-proxy` 函数(先直连 DeepSeek)| 主体工作量 |
+| **M2 数据与账户** | PG 建表迁移(`makers db sql`)+ makers-pg 数据层 + auth 函数套件(JWT/PBKDF2/Turnstile/验证码/OAuth 流程)+ 登录注册/设置页接 API | 次主力 |
+| **M3 产品补全** | 积分(注册/每日/扣费/流水)、作品库页面、管理后台(统计 RPC + 规则) | 中 |
+| **M4 上线** | `makers deploy` → 覆盖 `geogebra-webchat.liangdabiao.com` → 端到端验收 → 一键部署按钮/README | 小 |
 
-**结论:双平台合计仍是 $0/月,且资源池翻倍。**
+## 需要用户提供
 
----
-
-## 八、建议实施步骤(确认后执行)
-
-1. **M1 平台适配**:Turso 建库迁移数据 → `DB_DRIVER` 抽象 → `edgeone` CLI 初始化 → NextAuth 端到端实测
-2. **M2 AI 网关**:llm-proxy 加 Makers 网关支持(免费 token 优先,DeepSeek 兜底)→ 作图实测(含图片读题)
-3. **M3 域名上线**:确认备案状态 → 绑定 `geogebra-edge.348349.xyz`(或默认域)→ 双平台验收
-4. **M4 收尾**:README 双平台部署说明、CI 自动双部署(可选)
+1. 确认旧 EdgeOne 项目 `geogebra-webchat` 允许被覆盖(同项目名重部署)
+2. DeepSeek Key(已有,存于参考项目 .env)与 Makers 网关 Key(可选,平台控制台创建)
+3. 其余(建库/绑库/建表/env)我通过 CLI 完成
 
 ---
 
 ## 附:信息来源
 
-- [EdgeOne Pages Next.js 全栈最佳实践(官方)](https://pages.edgeone.ai/zh/resources/next-full-stack-deploy-guide)
-- [EdgeOne Pages 全面增强全栈部署能力](https://pages.edgeone.ai/zh/resources/pages-support-full-stack-deployment)
-- [EdgeOne Pages 新增四大框架支持(Next.js 13.5–16)](https://pages.edgeone.ai/zh/resources/news)
-- [Next.js 框架指南(中间件/API 路由)](https://pages.edgeone.ai/zh/document/framework-nextjs)
-- [Pages Functions 概览(Node Functions / Edge Functions)](https://pages.edgeone.ai/zh/document/pages-functions-overview)
-- [EdgeOne Makers 免费版配额详解](https://pages.edgeone.ai/zh/document/limits-and-quotas)
-- [KV 边缘存储](https://pages.edgeone.ai/zh/document/kv-storage)
-- [Makers Models 统一模型接入(腾讯云文档)](https://cloud.tencent.com/document/product/1552/127427)
-- [Auth.js Drizzle Adapter 官方文档](https://authjs.dev/getting-started/adapters/drizzle)
-- [Turso 官方(边缘友好 SQLite)](https://docs.turso.tech/)
-- [EdgeOne Pages/KV/Functions 实战笔记](https://blog.yanqingshan.com/232.html)
-- [EdgeOne Makers 零成本上线案例(CSDN)](https://blog.csdn.net/Mrxiao_bo/article/details/163158948)
-- 本仓库参考项目实践:`Geogebra-WebChat` CLAUDE.md / 部署日志 / EdgeOne 线上站点
-
-
----
-
-## 🔔 结论修正(2026-12-19 深入核实后)
-
-原报告第三节曾建议用 EdgeOne 内置 PostgreSQL。**深入核实后发现不可行**:内置 PG 的
-`@edgeone/makers-pg` SDK 是 **PostgREST 风格的实体 API**(`db.from(table).select(cols)`),不支持原生 SQL、无参数绑定、无事务文档——**Drizzle ORM(以及 NextAuth 的 DrizzleAdapter)无法对接**。
-
-**最终选定:Turso(libSQL HTTP 模式)**——SQLite 亲兄弟,优势:
-- `schema.ts` 与全部迁移 SQL **原样复用**(SQLite 方言不变)
-- Drizzle 官方驱动 `drizzle-orm/libsql`(HTTP 模式)在 Cloudflare Workers 与 EdgeOne Node
-  Functions 上都可用
-- Auth.js DrizzleAdapter 直接认它是 SQLite
-- 免费档(500 库/5GB/10 亿行读·月)绰绰有余
-
-代码已落地:src/server/db/index.ts 按 `DB_DRIVER` 环境变量切换 d1 / libsql 双驱动;
-EdgeOne 版使用**独立的 Turso 数据库**(与 CF 版 D1 数据完全隔离,符合既定策略)。
-EdgeOne 内置 PostgreSQL 仍可用于未来需要关系型高级特性(行级权限等)的场景,届时可单独评估。
+- `@edgeone/makers-pg` v0.0.2 README 与源码(npm 包逐行核实:CRUD/过滤器/外键嵌套/rpc/JWT 签发/RLS/错误码表)
+- `@edgeone/makers` v1.0.2 CLI README(`login/link/deploy/env/db sql` 全命令)
+- EdgeOne 官方文档:Next.js 框架指南、Pages Functions 概览、存储概览(PostgreSQL/KV/Blob)、免费版配额详解
+- 参考项目 GeoGebra-WebChat 的 EdgeOne 线上实践(CLAUDE.md 十条关键约定 + 部署日志)

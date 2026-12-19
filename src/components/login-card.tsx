@@ -125,7 +125,7 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 							,15 分钟内有效。
 						</>
 					) : (
-						"每位用户拥有一个独立、带持久记忆的 AI Agent。"
+						"注册后即可使用 AI 几何画板,支持导出 .ggb / TikZ。"
 					)}
 				</p>
 			</div>

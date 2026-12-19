@@ -3,9 +3,11 @@ import { redirect } from "next/navigation";
 import { sql } from "drizzle-orm";
 import {
 	Bot,
+	FileDown,
 	Globe,
-	MemoryStick,
+	Image as ImageIcon,
 	MessageSquare,
+	MemoryStick,
 	ShieldCheck,
 	Sparkles,
 } from "lucide-react";
@@ -25,7 +27,7 @@ const features = [
 		description: "说人话就能画:AI 把「画一个直角三角形标出角度」翻译成 GeoGebra 命令,当场成图。",
 	},
 	{
-		icon: ShieldCheck,
+		icon: ImageIcon,
 		title: "图片读题",
 		description: "上传题目照片,DeepSeek 视觉模型读图识条件,直接转化为标准图形。",
 	},
@@ -40,7 +42,7 @@ const features = [
 		description: "不只是画图:AI 同步输出解题思路,数学公式用 KaTeX 精美渲染。",
 	},
 	{
-		icon: Sparkles,
+		icon: FileDown,
 		title: "导出全家桶",
 		description: "一键导出 .ggb / TikZ / SVG / PNG,直接放进 GeoGebra、LaTeX 或课件。",
 	},
@@ -54,9 +56,9 @@ const features = [
 export default async function Page() {
 	const session = await auth();
 
-	// 已登录用户直接进入工作台
+	// 已登录用户直接进入画板
 	if (session?.user) {
-		redirect("/chat");
+		redirect("/draw");
 	}
 
 	const userCount = await getDb()
@@ -80,16 +82,16 @@ export default async function Page() {
 							GeoGebra 画板 · DeepSeek 驱动
 						</span>
 						<h1 className="mx-auto mt-6 max-w-3xl text-balance text-4xl font-bold leading-tight tracking-tight sm:text-6xl">
-							你的专属
+							说人话,画数学
 							<span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 bg-clip-text text-transparent">
 								{" "}
-								AI Agent
+								AI 几何画板
 							</span>
-							,一步到位
 						</h1>
 						<p className="mx-auto mt-6 max-w-2xl text-balance text-base leading-relaxed text-muted-foreground sm:text-lg">
 							输入「画一个直角三角形,标出三个角的度数」,几秒后画板上出现标准图形,
-							右侧同步给出解题思路与推导过程。支持上传题目照片读题。
+							右侧同步给出解题思路与推导过程。支持上传题目照片读题,
+							一键导出 .ggb / TikZ / SVG / PNG。
 						</p>
 						<div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
 							<Button
@@ -97,9 +99,9 @@ export default async function Page() {
 								asChild
 								className="bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25 hover:opacity-90"
 							>
-								<a href="/chat">
+								<a href="/draw">
 									<Sparkles className="h-4 w-4" />
-									立即开始
+									免费开始作图
 								</a>
 							</Button>
 							<Button size="lg" variant="outline" asChild>
@@ -107,7 +109,7 @@ export default async function Page() {
 							</Button>
 						</div>
 						<p className="mt-4 text-xs text-muted-foreground">
-							免费计划即可运行 · 无需信用卡
+							注册送 100 积分 · 每日登录再得 10 积分 · 无需信用卡
 						</p>
 					</div>
 				</section>
@@ -120,8 +122,8 @@ export default async function Page() {
 							<div className="mt-1 text-sm text-muted-foreground">注册用户</div>
 						</div>
 						<div>
-							<div className="text-3xl font-bold">1 : 1</div>
-							<div className="mt-1 text-sm text-muted-foreground">每次作图 10 积分</div>
+							<div className="text-3xl font-bold">10 积分</div>
+							<div className="mt-1 text-sm text-muted-foreground">每次 AI 作图</div>
 						</div>
 						<div>
 							<div className="text-3xl font-bold">300+</div>
@@ -133,9 +135,9 @@ export default async function Page() {
 				{/* Features */}
 				<section id="features" className="mx-auto max-w-6xl px-4 py-24">
 					<div className="mx-auto max-w-2xl text-center">
-						<h2 className="text-3xl font-bold tracking-tight">为 SaaS 而生的完整底座</h2>
+						<h2 className="text-3xl font-bold tracking-tight">为数学学习与教学而生</h2>
 						<p className="mt-3 text-muted-foreground">
-							认证、数据库、AI Agent、边缘部署,开箱即用。
+							作图、读题、讲解、导出,一个页面全部完成。
 						</p>
 					</div>
 					<div className="mt-12 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -160,18 +162,13 @@ export default async function Page() {
 			{/* Footer */}
 			<footer className="border-t border-border/60 py-8">
 				<div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 px-4 text-sm text-muted-foreground sm:flex-row">
-					<span>© 2026 Cloudflare SaaS Stack</span>
+					<span>© 2026 Geometry Board</span>
 					<div className="flex gap-4">
-						<a
-							href="https://github.com/liangdabiao/cloudflare-saas-stack"
-							target="_blank"
-							rel="noreferrer"
-							className="transition-colors hover:text-foreground"
-						>
-							GitHub
-						</a>
-						<Link href="/chat" className="transition-colors hover:text-foreground">
-							AI 聊天
+						<Link href="/draw" className="transition-colors hover:text-foreground">
+							开始作图
+						</Link>
+						<Link href="/settings" className="transition-colors hover:text-foreground">
+							设置
 						</Link>
 					</div>
 				</div>

@@ -19,7 +19,7 @@ export function SiteHeader({ user, logoutAction, isAdmin }: SiteHeaderProps) {
 					<span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-sm">
 						<Sparkles className="h-4.5 w-4.5" size={18} />
 					</span>
-					<span className="tracking-tight">Cloudflare SaaS</span>
+					<span className="tracking-tight">几何画板</span>
 				</Link>
 
 				<nav className="hidden items-center gap-6 text-sm text-muted-foreground md:flex">

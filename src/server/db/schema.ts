@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -113,8 +114,44 @@ export const pointsLedger = sqliteTable(
   ],
 )
 
+
+// daily per-user message counter (kept for schema continuity; geometry app
+// tracks usage via points_ledger instead)
+export const chatUsage = sqliteTable(
+  "chat_usage",
+  {
+    userId: text("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] })],
+)
+
 // admin-editable points rules (key/value)
 export const pointsConfig = sqliteTable("points_config", {
   key: text().primaryKey(), // register_bonus | daily_login
   value: integer().notNull(),
 })
+
+// saved drawings (.ggb base64) — per-user library
+export const drawings = sqliteTable(
+  "drawings",
+  {
+    id: text().primaryKey(),
+    userId: text("userId")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text().notNull().default("未命名作品"),
+    ggbData: text("ggb_data").notNull(), // standard .ggb file, base64
+    thumb: text(), // small jpeg data URL for library cards
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index("drawings_user_idx").on(t.userId, t.updatedAt)],
+)

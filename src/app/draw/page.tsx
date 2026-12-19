@@ -11,7 +11,11 @@ import { DrawWorkspace } from "./draw-workspace";
 // request-dependent (session + D1) — never prerender at build time
 export const dynamic = "force-dynamic";
 
-export default async function DrawPage() {
+export default async function DrawPage({
+	searchParams,
+}: {
+	searchParams: Promise<{ drawing?: string }>;
+}) {
 	const session = await auth();
 
 	if (!session?.user?.id) {
@@ -46,6 +50,9 @@ export default async function DrawPage() {
 	const secret = process.env.AUTH_SECRET ?? "";
 	const token = secret ? await signAgentToken(userId, secret) : "";
 
+	const sp = await searchParams;
+	const initialDrawingId = typeof sp.drawing === "string" ? sp.drawing : undefined;
+
 	return (
 		<div className="flex h-screen flex-col overflow-hidden bg-background">
 			<SiteHeader user={{ name: user?.name, email: session.user.email }} isAdmin={isAdmin} />
@@ -54,6 +61,7 @@ export default async function DrawPage() {
 				userName={user?.name ?? session.user.email ?? "friend"}
 				token={token}
 				pointsBalance={balance}
+				initialDrawingId={initialDrawingId}
 			/>
 		</div>
 	);

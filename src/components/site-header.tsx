@@ -30,9 +30,14 @@ export function SiteHeader({ user, logoutAction, isAdmin }: SiteHeaderProps) {
 						画板
 					</Link>
 					{loggedIn && (
-						<Link href="/settings" className="transition-colors hover:text-foreground">
-							设置
-						</Link>
+						<>
+							<Link href="/drawings" className="transition-colors hover:text-foreground">
+								作品库
+							</Link>
+							<Link href="/settings" className="transition-colors hover:text-foreground">
+								设置
+							</Link>
+						</>
 					)}
 					{loggedIn && isAdmin && (
 						<Link

@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -40,12 +41,15 @@ import {
 } from "@/lib/tikz";
 import { Coins, GripVertical } from "lucide-react";
 
+type SaveState = "idle" | "saving" | "saved" | "error";
+
 type DrawWorkspaceProps = {
 	userId: string;
 	userName: string;
 	/** HMAC token identifying this user to /api/llm-proxy */
 	token: string;
 	pointsBalance: number;
+	initialDrawingId?: string;
 };
 
 function preprocessMarkdown(text: string): string {
@@ -113,6 +117,7 @@ export function DrawWorkspace({
 	userName,
 	token,
 	pointsBalance: initialBalance,
+	initialDrawingId,
 }: DrawWorkspaceProps) {
 	const [messages, setMessages] = useState<UiMessage[]>([]);
 	const [coreMessages, setCoreMessages] = useState<ModelMessage[]>([]);
@@ -127,6 +132,15 @@ export function DrawWorkspace({
 	const [lastTikZ, setLastTikZ] = useState("");
 	const [balance, setBalance] = useState(initialBalance);
 	const [serverInfo, setServerInfo] = useState<{ baseURL: string; model: string; serverKey: boolean } | null>(null);
+
+	// ── 作品持久化状态 ──
+	const [currentId, setCurrentId] = useState<string | null>(null);
+	const [title, setTitle] = useState("未命名作品");
+	const [saveState, setSaveState] = useState<SaveState>("idle");
+	const [saveError, setSaveError] = useState<string | null>(null);
+	const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
+	const savingRef = useRef(false);
+	const lastHashRef = useRef<string | null>(null);
 
 	const savedSplit = Number(
 		typeof window !== "undefined" ? localStorage.getItem(LS_SPLIT) : "",
@@ -194,6 +208,165 @@ export function DrawWorkspace({
 	useEffect(() => {
 		if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
 	}, [messages]);
+
+	// ── 作品持久化 ──
+
+	function xmlHash(): string {
+		const xml = ggbRef.current?.getXML() ?? "";
+		let h = 5381;
+		for (let i = 0; i < xml.length; i++) h = ((h << 5) + h + xml.charCodeAt(i)) | 0;
+		return String(h);
+	}
+
+	async function makeThumb(): Promise<string | null> {
+		try {
+			const ggb = ggbRef.current;
+			if (!ggb) return null;
+			const pngB64 = await ggb.exportPNGBase64();
+			const img = new Image();
+			img.src = "data:image/png;base64," + pngB64;
+			await new Promise((res, rej) => {
+				img.onload = () => res(null);
+				img.onerror = () => rej(new Error("thumb decode failed"));
+			});
+			const w = 320;
+			const h = Math.max(1, Math.round((img.height / img.width) * w)) || 180;
+			const c = document.createElement("canvas");
+			c.width = w;
+			c.height = h;
+			const ctx = c.getContext("2d");
+			if (!ctx) return null;
+			ctx.fillStyle = "#fff";
+			ctx.fillRect(0, 0, w, h);
+			ctx.drawImage(img, 0, 0, w, h);
+			return c.toDataURL("image/jpeg", 0.7);
+		} catch {
+			return null;
+		}
+	}
+
+	const save = useCallback(async () => {
+		const ggb = ggbRef.current;
+		if (!ggb || !ggbReady || savingRef.current) return;
+		savingRef.current = true;
+		setSaveState("saving");
+		setSaveError(null);
+		try {
+			const ggbData = await ggb.getGgbBase64();
+			if (ggbData.length > 1_500_000) {
+				setSaveState("error");
+				setSaveError("作品数据过大(>1.5MB),无法保存——请删除部分对象后重试");
+				return;
+			}
+			const thumb = await makeThumb();
+			const res = await fetch("/api/drawings", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					id: currentIdRef.current ?? undefined,
+					title: titleRef.current,
+					ggbData,
+					thumb: thumb ?? undefined,
+				}),
+			});
+			const data = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+			if (!res.ok) {
+				setSaveState("error");
+				setSaveError(data.error ?? "保存失败");
+				return;
+			}
+			if (data.id) currentIdRef.current = data.id;
+			lastHashRef.current = xmlHash();
+			setLastSavedAt(new Date());
+			setSaveState("saved");
+		} catch (e) {
+			setSaveState("error");
+			setSaveError((e as Error).message);
+		} finally {
+			savingRef.current = false;
+		}
+	}, [ggbReady]);
+
+	// refs mirror state for interval/keydown closures
+	const currentIdRef = useRef<string | null>(null);
+	const titleRef = useRef(title);
+	titleRef.current = title;
+
+	useEffect(() => {
+		if (!ggbReady) return;
+		let cancelled = false;
+		(async () => {
+			try {
+				let target = initialDrawingId;
+				if (!target) {
+					const res = await fetch("/api/drawings");
+					if (!res.ok) return;
+					const data = (await res.json()) as { drawings?: { id: string }[] };
+					target = data.drawings?.[0]?.id;
+				}
+				if (!target || cancelled) return;
+				const res = await fetch(`/api/drawings/${target}`);
+				if (!res.ok) return;
+				const data = (await res.json()) as {
+					drawing?: { id: string; title: string; ggbData: string };
+				};
+				if (!data.drawing?.ggbData || cancelled) return;
+				await ggbRef.current?.openGgbBase64(data.drawing.ggbData);
+				if (cancelled) return;
+				currentIdRef.current = data.drawing.id;
+				setCurrentId(data.drawing.id);
+				setTitle(data.drawing.title || "未命名作品");
+				lastHashRef.current = xmlHash();
+				setSaveState("saved");
+				setLastSavedAt(new Date());
+			} catch { /* keep fresh canvas on any load failure */ }
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [ggbReady, initialDrawingId]);
+
+	// 定时自动保存:XML 哈希变化才写
+	useEffect(() => {
+		if (!ggbReady) return;
+		const timer = window.setInterval(() => {
+			if (savingRef.current) return;
+			const h = xmlHash();
+			if (h !== lastHashRef.current) void save();
+		}, 15_000);
+		return () => window.clearInterval(timer);
+	}, [ggbReady, save]);
+
+	// AI 作图完成 → 标脏并立即保存
+	const triggerSaveAfterAi = useCallback(() => {
+		lastHashRef.current = null;
+		void save();
+	}, [save]);
+
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+				e.preventDefault();
+				void save();
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [save]);
+
+	function newDrawing() {
+		const ggb = ggbRef.current;
+		if (!ggb) return;
+		ggb.reset();
+		currentIdRef.current = null;
+		setCurrentId(null);
+		setTitle("未命名作品");
+		lastHashRef.current = null;
+		setMessages([]);
+		setCoreMessages([]);
+		setSaveState("idle");
+		showHint("已新建空白画板(保存后进入作品库)");
+	}
 
 	useEffect(() => {
 		if (!running) return;
@@ -483,6 +656,8 @@ export function DrawWorkspace({
 			if (!acc.trim()) acc = "(已完成作图)";
 			patchMessage(aId, (m) => ({ ...m, content: acc, pending: false }));
 			setCoreMessages([...core, { role: "assistant", content: acc }]);
+			// AI 作图完成 → 立即自动保存画板
+			triggerSaveAfterAi();
 			// 每次发送消耗积分,用服务端余额校正本地显示
 			setBalance((b) => Math.max(0, b - 10));
 		} catch (e) {
@@ -520,6 +695,50 @@ export function DrawWorkspace({
 
 	return (
 		<>
+			{/* 工作台顶栏:标题 / 保存状态 / 操作 */}
+			<div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4">
+				<div className="flex min-w-0 items-center gap-2">
+					<button
+						type="button"
+						onClick={newDrawing}
+						className="shrink-0 rounded-md border border-border/60 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-violet-500/40 hover:text-foreground"
+					>
+						＋ 新建
+					</button>
+					<input
+						value={title}
+						onChange={(e) => setTitle(e.target.value.slice(0, 80))}
+						className="h-8 w-44 rounded-md border border-transparent bg-transparent px-2 text-sm font-medium outline-none transition-colors hover:border-input focus-visible:border-violet-500/60"
+						title="作品标题(自动保存)"
+					/>
+					<span
+						className={`shrink-0 text-[11px] ${
+							saveState === "error"
+								? "text-destructive"
+								: saveState === "saving"
+									? "text-muted-foreground"
+									: "text-emerald-600 dark:text-emerald-400"
+						}`}
+					>
+						{saveState === "saving"
+							? "保存中…"
+							: saveState === "saved"
+								? `✓ 已保存${lastSavedAt ? " " + lastSavedAt.toLocaleTimeString() : ""}`
+								: saveState === "error"
+									? (saveError ?? "保存失败")
+									: "未保存(编辑后自动保存)"}
+					</span>
+				</div>
+				<div className="flex shrink-0 items-center gap-2">
+					<Button variant="outline" size="sm" onClick={() => void save()} disabled={!ggbReady || saveState === "saving"}>
+						保存
+					</Button>
+					<Button variant="ghost" size="sm" asChild>
+						<Link href="/drawings">我的作品</Link>
+					</Button>
+				</div>
+			</div>
+
 			<main
 				ref={mainRef}
 				className="flex min-h-0 flex-1"

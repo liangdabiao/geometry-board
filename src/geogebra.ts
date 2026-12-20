@@ -394,7 +394,8 @@ export async function mountGeoGebra(containerId: string): Promise<GeoGebraContro
   let syncing = false;
   const syncSize = (w: number, h: number, force = false) => {
     if (syncing || w < 1 || h < 1) return;
-    if (!force && w === lastW && h === lastH) return;
+    // 4px 死区:滤掉亚像素/微差,防止 RO→setSize→内部重排→RO 的抖动循环
+    if (!force && Math.abs(w - lastW) < 4 && Math.abs(h - lastH) < 4) return;
     syncing = true;
     lastW = w;
     lastH = h;
@@ -413,9 +414,17 @@ export async function mountGeoGebra(containerId: string): Promise<GeoGebraContro
       syncing = false;
     }
   };
-  const onContainerResize = () => syncSize(container.clientWidth, container.clientHeight);
+  // 观察父面板而非容器自身:GeoGebra 内部重排会改动容器尺寸,观察容器
+  // 会形成 RO→setSize→重排→RO 的收缩死循环(打开已有作品必现);
+  // 父面板宽度才是布局真值(仅分栏拖动/窗口缩放时变化)。
+  const onContainerResize = () => {
+    const panel = container.parentElement;
+    const w = panel && panel.clientWidth > 0 ? panel.clientWidth : container.clientWidth;
+    syncSize(w, container.clientHeight);
+  };
   if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(onContainerResize).observe(container);
+    const roTarget = container.parentElement ?? container;
+    new ResizeObserver(onContainerResize).observe(roTarget);
   }
   window.addEventListener("resize", onContainerResize);
 
@@ -574,6 +583,16 @@ export async function mountGeoGebra(containerId: string): Promise<GeoGebraContro
       }
       // setBase64 在部分版本是异步生效，给构造一点加载时间
       await delay(400);
+      // setBase64 会恢复文件里保存的代数区/绘图区布局比例——若作品是在
+      // 布局异常(绘图区塌缩)时保存的,坏比例会跟着回来。强制重置为标准
+      // "代数+图形"布局,再按当前容器重排。
+      try {
+        if (has("setPerspective")) api.setPerspective("AG");
+      } catch { /* ignore */ }
+      await delay(200);
+      try {
+        syncSize(container.clientWidth, container.clientHeight, true);
+      } catch { /* ignore */ }
     },
     exportTikZ: async () => {
       await ready;

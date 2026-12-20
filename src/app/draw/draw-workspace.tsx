@@ -812,7 +812,9 @@ export function DrawWorkspace({
 						</div>
 					)}
 					<input ref={ggbFileRef} type="file" accept=".ggb" className="hidden" onChange={onGgbFile} />
-					<div id="ggb-container" className="min-h-0 flex-1" />
+					{/* min-w-0+overflow-hidden:GeoGebra 内部固定像素布局不得反向撑大容器,
+					    否则 ResizeObserver→setSize→内部重排→容器再变 形成收缩死循环 */}
+					<div id="ggb-container" className="min-h-0 min-w-0 flex-1 overflow-hidden" />
 				</section>
 
 				{/* 分隔条 */}

@@ -40,10 +40,11 @@
     "MAIL_PROVIDER": "cloudflare",
     "MAIL_FROM": "no-reply@348349.xyz",
     // DeepSeek(OpenAI 兼容)— Key 走 DEEPSEEK_API_KEY secret,不进浏览器
-    // 注意:官方 API 只有 deepseek-chat / deepseek-reasoner 两个模型名,
-    // "deepseek-flash" 是 EdgeOne Makers 免费通道的别名,官方 API 不认
+    // 模型名必须是 deepseek-flash(官方 /v1/models: DeepSeek-V4.1-Flash,带视觉)。
+    // 它与 EdgeOne 网关的 @makers/deepseek-v4-flash 是同一个模型(原版用的就是它)。
+    // 官方 API 没有 deepseek-chat 这个模型名,绝对不要配置成它。
     "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
-    "DEEPSEEK_MODEL": "deepseek-chat"
+    "DEEPSEEK_MODEL": "deepseek-flash"
   },
   // Cloudflare Email Service — outbound mail for verification/reset codes.
   "send_email": [

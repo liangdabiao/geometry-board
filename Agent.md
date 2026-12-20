@@ -20,7 +20,7 @@ AI 驱动的几何画板 SaaS:用户注册/登录后,用自然语言让 AI 在 G
 | 前端 | Next.js 15 + React 19 | 15.5.2 / 19.3.1 | @opennextjs 上限 15.5.2,Next 16 不支持 |
 | 认证 | NextAuth v5 beta | 5.0.0-beta.32 | JWT 会话;credentials 仅支持 JWT |
 | 数据库 | D1 + Drizzle ORM | 0.45.4 | SQLite 方言,7 张表 |
-| AI | DeepSeek 官方 API(deepseek-chat) | — | "deepseek-flash" 是 EdgeOne 别名,官方 API 只有 deepseek-chat/reasoner |
+| AI | DeepSeek 官方 API(deepseek-flash) | — | 与 EdgeOne 网关 @makers/deepseek-v4-flash 是同一模型;官方 API 没有 deepseek-chat(见关键约定 #14) |
 | 部署 | @opennextjs/cloudflare 1.13.16 + Wrangler | 4.172.0 | ≥4.173 需 Node ≥22.19,本机 22.18 |
 | 包管理 | Bun | — | bun.lock |
 
@@ -63,6 +63,23 @@ Agent Worker(agent-cf-stack.348349.xyz)【独立部署】
     ⚠️ 免费版只能发给你 CF 账号里"已验证的收件地址"; arbitrary 收件需 Workers Paid 或 Resend。
 13. **REQUIRE_EMAIL_VERIFICATION**:当前 "false"(注册即视为已验证并自动登录)。
     邮件通道就绪后改 "true" 可开启验证码注册(代码两条路径都已实现)。
+14. **模型名必须是 `deepseek-flash`,且必须开推理**:官方 `/v1/models` 只有 `deepseek-flash`
+    (DeepSeek-V4.1-Flash,带视觉)与 `deepseek-v4-pro`;`@makers/deepseek-v4-flash`(EdgeOne 网关)
+    与 `deepseek-flash` 是同一个模型(原版用的就是它)。**`deepseek-chat` 是"关闭推理"的旧别名**:
+    请求照样 200、响应里 model 也回显 deepseek-flash,但推理 token 恒为 0,复杂证明题的作图与解释
+    会错得离谱且毫无报错(2026-12-20 事故根因)。llm-proxy 对 `DEEPSEEK_MODEL=deepseek-chat` 直接 500,
+    并给每个发往官方 API 的请求体强制写入 `reasoning_effort`(`DEEPSEEK_REASONING_EFFORT`,默认 high)。
+    验证推理是否真的开了:看流末 usage 的 `completion_tokens_details.reasoning_tokens > 0`,
+    **不要**用"响应回显的 model 名"判断(关推理时回显的名字一样)。
+15. **KaTeX 样式必须在 `src/app/layout.tsx` 导入**(`import "katex/dist/katex.min.css"`,
+    与 katex JS 同版本、字体随构建打包)。漏掉时公式 HTML 仍在但没有排版样式,分数/根号显示错乱。
+    原版在入口 `src/main.tsx` 有同一行;迁移到 Next.js 时曾漏掉。
+16. **`Angle(B,A,C)` 的点顺序**:GeoGebra 从射线 AB **逆时针**转到 AC 度量;三点按顺时针写才是内角,
+    按逆时针写会得到优角(315°)。提示词速查表已注明,勿删。
+17. **`SCRIPT_COMMAND` 正则**(src/geogebra.ts):样式/脚本命令(SetColor、SetLineStyle、ShowLabel、ZoomIn…)
+    的 evalCommand 返回 false 但副作用生效,控制器靠这个正则把 false 当作正常。前缀后必须写
+    `[A-Za-z]*(?:\s*\(|$)`,**不能写 `\b`**——前缀后紧跟字母没有单词边界,会让所有样式命令被判成失败、
+    模型反复重发。回归测试:`node scripts/test-script-command.mjs`(改正则必须同步)。
 
 ### 双 Worker 部署拓扑
 
@@ -93,7 +110,7 @@ bun run deploy    # opennextjs-cloudflare build && opennextjs-cloudflare deploy
 | `AUTH_URL` | 必须显式设置(见关键约定 #9),生产 https://geogebra.348349.xyz / 本地 http://localhost:3000 |
 | `AUTH_GOOGLE_ID` / `AUTH_GOOGLE_SECRET` | Google OAuth |
 | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | GitHub OAuth |
-| `DEEPSEEK_API_KEY` | AI 推理(官方 API,模型 deepseek-chat) |
+| `DEEPSEEK_API_KEY` | AI 推理(官方 API,模型 deepseek-flash,由 `DEEPSEEK_MODEL` 指定) |
 | `AGENT_URL` | Agent Worker 地址 |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` | 可选 |
 | `ADMIN_EMAILS` | 管理员白名单 |

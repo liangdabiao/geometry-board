@@ -46,7 +46,7 @@ const objects = [
 ];
 
 const result = streamText({
-  model: openai.chat("deepseek-chat"),
+  model: openai.chat("deepseek-flash"),
   system: SYSTEM_PROMPT,
   // 与前端一致:只传 user 消息,由 SDK 自动跑 step1(tool_call)→execute→step2(文字)
   messages: [{ role: "user", content: "爱因斯坦方法证明勾股定理" }],

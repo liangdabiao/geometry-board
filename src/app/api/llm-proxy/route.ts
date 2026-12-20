@@ -10,12 +10,51 @@ import { pointsLedger, users } from "@/server/db/schema";
  *  3. 服务端注入 DeepSeek Key(仅当目标与配置同域,防凭据外送)
  *  4. SSE 惰性流透传 + hop-by-hop 头剔除
  *  5. 目标 host 白名单 + 内网地址拦截
+ *  6. 强制开推理:拒绝关闭推理的模型名 + 请求体显式带 reasoning_effort
  */
 
 const ALLOWED_HOSTS = new Set(["api.deepseek.com"]);
 
 const PRIVATE_HOST =
 	/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.0\.0\.0|\[::1\]|.*\.(internal|local|lan)$)/i;
+
+/** 官方 deepseek-flash 支持的推理强度(服务端默认 high)。 */
+const REASONING_EFFORTS = new Set(["low", "high", "max"]);
+
+/**
+ * 读取并校验模型配置。
+ * 必须开推理:实测 deepseek-chat 是服务端「关闭推理」的旧别名——请求照样 200,
+ * 但推理 token 恒为 0,复杂证明题的作图与解释会错得离谱且毫无报错。
+ * 所以配成它时直接报错,让错误立刻暴露(勿回退)。
+ */
+function readModelConfig():
+	| { error: string }
+	| { baseURL: string; model: string; reasoningEffort: string } {
+	const baseURL = process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com/v1";
+	const model = process.env.DEEPSEEK_MODEL ?? "deepseek-flash";
+	const reasoningEffort = process.env.DEEPSEEK_REASONING_EFFORT ?? "high";
+	if (model === "deepseek-chat") {
+		return {
+			error:
+				"DEEPSEEK_MODEL 配置错误:deepseek-chat 是关闭推理的旧别名(服务端仍返回 200),必须改为 deepseek-flash",
+		};
+	}
+	if (!REASONING_EFFORTS.has(reasoningEffort)) {
+		return { error: `DEEPSEEK_REASONING_EFFORT 配置非法(${reasoningEffort}):只能是 low / high / max` };
+	}
+	return { baseURL, model, reasoningEffort };
+}
+
+/**
+ * 保证请求体显式带 reasoning_effort,推理开不开不依赖服务端默认值。
+ * 请求体是 SDK 产出的 JSON 对象(可能含数 MB 的图片),不整包解析:
+ * 已有该字段就原地改写,没有就在首个 `{` 后注入一个字段。
+ */
+function withReasoningEffort(body: string, effort: string): string {
+	const existing = /"reasoning_effort"\s*:\s*("(?:[^"\\]|\\.)*"|null)/;
+	if (existing.test(body)) return body.replace(existing, `"reasoning_effort":"${effort}"`);
+	return body.replace(/^\s*\{/, `{"reasoning_effort":"${effort}",`);
+}
 
 function json(obj: unknown, status = 200): Response {
 	return new Response(JSON.stringify(obj), {
@@ -31,11 +70,14 @@ function pick(headers: Headers, name: string): string {
 export async function GET() {
 	const session = await auth();
 	if (!session?.user?.id) return json({ error: "unauthorized" }, 401);
+	const cfg = readModelConfig();
+	if ("error" in cfg) return json({ error: cfg.error }, 500);
 	return json({
 		ok: true,
 		serverKey: Boolean(process.env.DEEPSEEK_API_KEY),
-		baseURL: process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com/v1",
-		model: process.env.DEEPSEEK_MODEL ?? "deepseek-flash",
+		baseURL: cfg.baseURL,
+		model: cfg.model,
+		reasoningEffort: cfg.reasoningEffort,
 	});
 }
 
@@ -44,6 +86,10 @@ export async function POST(request: Request) {
 	const session = await auth();
 	const userId = session?.user?.id;
 	if (!userId) return json({ error: "请先登录后再使用 AI 作图" }, 401);
+
+	// ── 模型配置校验(关闭推理的模型名直接拒绝) ──
+	const cfg = readModelConfig();
+	if ("error" in cfg) return json({ error: cfg.error }, 500);
 
 	// ── 目标校验 ──
 	const target = pick(request.headers, "x-target-url");
@@ -54,7 +100,7 @@ export async function POST(request: Request) {
 	} catch {
 		return json({ error: "bad target url" }, 400);
 	}
-	const serverBaseURL = process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com/v1";
+	const serverBaseURL = cfg.baseURL;
 	let serverBaseHost = "";
 	try {
 		serverBaseHost = new URL(serverBaseURL).host.toLowerCase();
@@ -127,12 +173,16 @@ export async function POST(request: Request) {
 			413,
 		);
 	}
-	const body = await request.text();
+	let body = await request.text();
 	if (new TextEncoder().encode(body).length > 6_000_000) {
 		return json(
 			{ error: "请求体过大:请减少图片数量或换用更小的图片" },
 			413,
 		);
+	}
+	// ── 强制开推理(仅 DeepSeek 官方 API) ──
+	if (targetHost === "api.deepseek.com") {
+		body = withReasoningEffort(body, cfg.reasoningEffort);
 	}
 
 	// ── 服务端注入 Key(仅发给与配置同域的目标) ──

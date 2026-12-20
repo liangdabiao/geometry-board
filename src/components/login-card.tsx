@@ -5,11 +5,8 @@ import { Turnstile } from "@/components/turnstile";
 import { Mail, ShieldCheck, User } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-	credentialsSignIn,
-	githubSignIn,
-	googleSignIn,
 	resendEmailCode,
 	startRegister,
 	verifyRegisterCode,
@@ -22,7 +19,32 @@ type LoginCardProps = {
 
 type Mode = "signin" | "register";
 
-// 登录/注册卡片:OAuth + 邮箱密码(登录),注册为两步:表单 → 邮箱验证码。
+// 邮箱密码登录:直接走 Auth.js HTTP 端点(server action 内 signIn 在
+// OpenNext/Workers 下会挂起,HTTP 回调链路已实测可靠)。
+async function httpCredentialsSignIn(
+	email: string,
+	password: string,
+): Promise<{ error?: string }> {
+	const csrfRes = await fetch("/api/auth/csrf");
+	if (!csrfRes.ok) return { error: "登录服务不可用,请稍后重试" };
+	const { csrfToken } = (await csrfRes.json()) as { csrfToken: string };
+	const res = await fetch("/api/auth/callback/credentials", {
+		method: "POST",
+		headers: { "content-type": "application/x-www-form-urlencoded" },
+		body: new URLSearchParams({
+			csrfToken,
+			email,
+			password,
+			callbackUrl: `${window.location.origin}/draw`,
+			json: "true",
+		}),
+	});
+	if (!res.ok) return { error: "邮箱或密码不正确" };
+	return {};
+}
+
+// 登录/注册卡片:OAuth + 邮箱密码(登录),注册为两步(表单 → 邮箱验证码,
+// 验证开关关闭时注册即自动登录)。
 export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 	const router = useRouter();
 	const [mode, setMode] = useState<Mode>("signin");
@@ -30,6 +52,17 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 	const [error, setError] = useState<string | null>(null);
 	const [tsToken, setTsToken] = useState<string | null>(null);
 	const [tsReset, setTsReset] = useState(0);
+	// OAuth 表单需要 csrf token(native form POST → 302 → 授权页)
+	const [oauthCsrf, setOauthCsrf] = useState<string>("");
+
+	useEffect(() => {
+		fetch("/api/auth/csrf")
+			.then((r) => (r.ok ? (r.json() as Promise<{ csrfToken?: string }>) : null))
+			.then((d) => {
+				if (d?.csrfToken) setOauthCsrf(d.csrfToken);
+			})
+			.catch(() => {});
+	}, []);
 
 	// 注册两步状态
 	const [regStep, setRegStep] = useState<"form" | "code">("form");
@@ -53,28 +86,61 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 					if (turnstileSiteKey) setTsReset((n) => n + 1);
 					return;
 				}
-				setRegEmail(res.email ?? String(formData.get("email") ?? ""));
-				setRegPassword(String(formData.get("password") ?? ""));
+				const email = res.email ?? String(formData.get("email") ?? "");
+				const password = String(formData.get("password") ?? "");
+				if (res.verified) {
+					// 验证开关关闭:服务端已建号并标记验证,这里走 HTTP 登录
+					const login = await httpCredentialsSignIn(email, password);
+					if (login.error) {
+						setError(login.error);
+						setPending(false);
+						return;
+					}
+					router.push("/draw");
+					router.refresh();
+					return;
+				}
+				setRegEmail(email);
+				setRegPassword(password);
 				setRegStep("code");
 				startCooldown();
 				setPending(false);
 				return;
 			}
 
-			const res =
-				mode === "register"
-					? await verifyRegisterCode(formData)
-					: await credentialsSignIn(formData);
-			if (res?.error) {
-				setError(res.error);
+			if (mode === "register") {
+				// 验证码校验通过后,同样用 HTTP 登录完成会话
+				const res = await verifyRegisterCode(formData);
+				if (res?.error) {
+					setError(res.error);
+					setPending(false);
+					return;
+				}
+				const login = await httpCredentialsSignIn(regEmail, regPassword);
+				if (login.error) {
+					setError("验证成功,但自动登录失败,请手动登录");
+					setPending(false);
+					return;
+				}
+				router.push("/draw");
+				router.refresh();
+				return;
+			}
+
+			const login = await httpCredentialsSignIn(
+				String(formData.get("email") ?? ""),
+				String(formData.get("password") ?? ""),
+			);
+			if (login.error) {
+				setError(login.error);
 				setPending(false);
 				if (turnstileSiteKey) setTsReset((n) => n + 1);
 				return;
 			}
-			// 成功时 server action 内部已完成跳转
 			router.push("/draw");
 			router.refresh();
 		} catch {
+			setError("网络异常,请重试");
 			setPending(false);
 		}
 	}
@@ -130,10 +196,13 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 				</p>
 			</div>
 
-			{/* OAuth 仅在第一步出现 */}
+			{/* OAuth 仅在第一步出现:native form POST 到 Auth.js signin 端点 */}
 			{!(mode === "register" && regStep === "code") && (
 				<div className="mt-6 space-y-2">
-					<form action={googleSignIn}>
+					<form method="post" action="/api/auth/signin/google">
+						<input type="hidden" name="csrfToken" value={oauthCsrf} />
+						<input type="hidden" name="callbackUrl" value="/draw" />
+						<input type="hidden" name="json" value="true" />
 						<Button variant="outline" className="w-full" type="submit">
 							<svg className="mr-2 h-4 w-4" viewBox="0 0 24 24">
 								<path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1Z" />
@@ -145,7 +214,10 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 						</Button>
 					</form>
 					{githubEnabled && (
-						<form action={githubSignIn}>
+						<form method="post" action="/api/auth/signin/github">
+							<input type="hidden" name="csrfToken" value={oauthCsrf} />
+							<input type="hidden" name="callbackUrl" value="/draw" />
+							<input type="hidden" name="json" value="true" />
 							<Button variant="outline" className="w-full" type="submit">
 								<svg className="mr-2 h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
 									<path d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.26.8-.58v-2.04c-3.34.73-4.04-1.6-4.04-1.6-.55-1.4-1.34-1.77-1.34-1.77-1.1-.75.08-.73.08-.73 1.2.08 1.85 1.24 1.85 1.24 1.08 1.85 2.83 1.31 3.52 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.11-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.66.24 2.88.12 3.18.77.84 1.23 1.9 1.23 3.22 0 4.61-2.8 5.63-5.48 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.2.7.82.58A12 12 0 0 0 12 .3Z" />

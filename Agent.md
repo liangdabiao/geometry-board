@@ -20,7 +20,7 @@ AI 驱动的几何画板 SaaS:用户注册/登录后,用自然语言让 AI 在 G
 | 前端 | Next.js 15 + React 19 | 15.5.2 / 19.3.1 | @opennextjs 上限 15.5.2,Next 16 不支持 |
 | 认证 | NextAuth v5 beta | 5.0.0-beta.32 | JWT 会话;credentials 仅支持 JWT |
 | 数据库 | D1 + Drizzle ORM | 0.45.4 | SQLite 方言,7 张表 |
-| AI | DeepSeek(deepseek-flash,带视觉) | — | Workers AI 可做兜底 |
+| AI | DeepSeek 官方 API(deepseek-chat) | — | "deepseek-flash" 是 EdgeOne 别名,官方 API 只有 deepseek-chat/reasoner |
 | 部署 | @opennextjs/cloudflare 1.13.16 + Wrangler | 4.172.0 | ≥4.173 需 Node ≥22.19,本机 22.18 |
 | 包管理 | Bun | — | bun.lock |
 
@@ -47,6 +47,22 @@ Agent Worker(agent-cf-stack.348349.xyz)【独立部署】
 5. **积分原子性**:通过 PG RPC(`grant_once`/`spend_points`)实现,不用应用层先查后改。
 6. **edge runtime 已移除**:OpenNext 后所有路由默认 Node.js 兼容运行时。
 7. **credentials 仅支持 JWT**:NextAuth credentials + database sessions 不兼容,已切 JWT。
+8. **登录/退出必须绕开 server action 的 Auth.js 调用**:server action 内 `signIn("credentials")`
+   在 OpenNext/Workers 下会永久挂起。登录由客户端 fetch `/api/auth/callback/credentials`
+   (login-card.tsx `httpCredentialsSignIn`);OAuth 用 native form POST `/api/auth/signin/*`;
+   退出用自建 `logoutAction`(直接 set 过期 cookie;`cookies().delete()` 对 `__Secure-` 前缀无效)。
+9. **AUTH_URL 必须显式设置**(wrangler.jsonc):RSC `auth()` 与 route handler 需对同一 URL 计算
+   cookie 名,缺失时 RSC 合成 http URL → `__Secure-` 前缀不一致 → 会话读不到(登录后跳回登录页)。
+10. **session.user.id 必须映射**:Auth.js v5 JWT 会话默认只有 name/email/image;
+    auth.ts callbacks 已把 token.sub 映射为 session.user.id(全站用户主键),勿删。
+11. **积分部分唯一索引的 ON CONFLICT**:points_ledger_earn_unique 带 WHERE 子句,
+    `onConflictDoNothing()` 必须不带 target,否则 SQLite 报 conflict-target 不匹配,
+    注册/登录奖励永远发放失败(points.ts,勿回退)。
+12. **邮件**:Workers 禁止连 25/465/587 端口,裸 SMTP(nodemailer)在 Workers 上不可用;
+    用 Cloudflare Email Service(send_email 绑定,MAIL_PROVIDER=cloudflare)。
+    ⚠️ 免费版只能发给你 CF 账号里"已验证的收件地址"; arbitrary 收件需 Workers Paid 或 Resend。
+13. **REQUIRE_EMAIL_VERIFICATION**:当前 "false"(注册即视为已验证并自动登录)。
+    邮件通道就绪后改 "true" 可开启验证码注册(代码两条路径都已实现)。
 
 ### 双 Worker 部署拓扑
 
@@ -74,12 +90,16 @@ bun run deploy    # opennextjs-cloudflare build && opennextjs-cloudflare deploy
 | 变量 | 用途 |
 |---|---|
 | `AUTH_SECRET` | JWT 签名(与 agent-worker 共享值) |
+| `AUTH_URL` | 必须显式设置(见关键约定 #9),生产 https://geogebra.348349.xyz / 本地 http://localhost:3000 |
 | `AUTH_GOOGLE_ID` / `AUTH_GOOGLE_SECRET` | Google OAuth |
 | `AUTH_GITHUB_ID` / `AUTH_GITHUB_SECRET` | GitHub OAuth |
-| `DEEPSEEK_API_KEY` | AI 推理 |
+| `DEEPSEEK_API_KEY` | AI 推理(官方 API,模型 deepseek-chat) |
 | `AGENT_URL` | Agent Worker 地址 |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` | 可选 |
 | `ADMIN_EMAILS` | 管理员白名单 |
+| `REQUIRE_EMAIL_VERIFICATION` | "true" 才强制邮箱验证码注册,默认关闭 |
+| `MAIL_PROVIDER` / `MAIL_FROM` | cloudflare / no-reply@348349.xyz |
+| `MAIL_SMTP_*` | 仅供自托管(WORKERS 上不可用,见关键约定 #12) |
 
 ## 常见坑
 

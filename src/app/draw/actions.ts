@@ -1,9 +1,9 @@
 "use server";
 
-import { AuthError } from "next-auth";
 import { eq } from "drizzle-orm";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { z } from "zod";
-import { signIn } from "@/server/auth";
 import { getDb } from "@/server/db";
 import { users } from "@/server/db/schema";
 import { hashPassword } from "@/lib/password";
@@ -14,6 +14,48 @@ const registerSchema = z.object({
 	email: z.string().trim().toLowerCase().email("邮箱格式不正确"),
 	password: z.string().min(8, "密码至少 8 位").max(100),
 });
+
+// 邮箱验证码总开关:仅当 REQUIRE_EMAIL_VERIFICATION=true 时强制验证。
+// 邮件服务未就绪(如 Resend 域名未通过)期间保持关闭,注册即视为已验证。
+function verificationRequired(): boolean {
+	return process.env.REQUIRE_EMAIL_VERIFICATION === "true";
+}
+
+// 退出登录:直接清除 Auth.js 会话 cookie(不走 signOut() action,
+// 与 credentials 的 signIn 一样在 OpenNext 下会挂起;纯 cookie 操作可靠)。
+// 注意: __Secure- 前缀 cookie 必须用带 secure:true 的 set 过期才能删除,
+// cookies().delete() 在 Next 15 下会被浏览器拒绝。
+export async function logoutAction(): Promise<void> {
+	const jar = await cookies();
+	const expiredSecure = {
+		path: "/",
+		expires: new Date(0),
+		httpOnly: true,
+		secure: true,
+		sameSite: "lax" as const,
+	};
+	jar.set("__Secure-authjs.session-token", "", expiredSecure);
+	jar.set("__Secure-authjs.callback-url", "", expiredSecure);
+	jar.set("authjs.session-token", "", { ...expiredSecure, secure: false });
+	redirect("/draw");
+}
+
+// 注册奖励(按用户+原因+日期唯一索引去重,天然幂等);失败不阻塞注册
+async function grantRegisterBonusSafe(email: string): Promise<void> {
+	try {
+		const [row] = await getDb()
+			.select({ id: users.id })
+			.from(users)
+			.where(eq(users.email, email))
+			.limit(1);
+		if (row) {
+			const { grantRegisterBonus } = await import("@/server/points");
+			await grantRegisterBonus(row.id);
+		}
+	} catch (e) {
+		console.error("register bonus failed:", e);
+	}
+}
 
 // Turnstile 人机验证:未配置 SECRET 时自动跳过(本地开发友好)。
 // 每个一次性 token 会被 siteverify 消费,提交失败后前端需 reset 重验。
@@ -32,49 +74,11 @@ async function verifyTurnstile(
 	return data.success ? null : "人机验证未通过,请刷新重试";
 }
 
-export async function googleSignIn(): Promise<void> {
-	await signIn("google");
-}
-
-export async function githubSignIn(): Promise<void> {
-	await signIn("github");
-}
-
-export async function credentialsSignIn(
-	formData: FormData,
-): Promise<{ error?: string }> {
-	const tsError = await verifyTurnstile(formData.get("turnstileToken"));
-	if (tsError) return { error: tsError };
-
-	// 拦截未验证邮箱的账号,给出准确提示(Auth.js 只会返回笼统的凭证错误)
-	const email = String(formData.get("email") ?? "").trim().toLowerCase();
-	const [candidate] = await getDb()
-		.select({ passwordHash: users.passwordHash, emailVerified: users.emailVerified })
-		.from(users)
-		.where(eq(users.email, email))
-		.limit(1);
-	if (candidate?.passwordHash && !candidate.emailVerified) {
-		return { error: "邮箱尚未验证,请回到注册流程完成验证码校验" };
-	}
-
-	try {
-		await signIn("credentials", {
-			email: formData.get("email"),
-			password: formData.get("password"),
-			redirectTo: "/draw",
-		});
-	} catch (e) {
-		// 登录失败(凭证错误)返回表单;NEXT_REDIRECT 必须继续抛出完成跳转
-		if (e instanceof AuthError) return { error: "邮箱或密码不正确" };
-		throw e;
-	}
-	return {};
-}
-
-// 第一步:校验表单 + 创建账号(emailVerified=null)+ 发送验证码
+// 注册:校验表单 → 创建账号 → (视开关)发验证码或直接视为已验证。
+// 登录由客户端走 Auth.js HTTP 端点(server action 内 signIn 在 OpenNext 下会挂起)。
 export async function startRegister(
 	formData: FormData,
-): Promise<{ error?: string; ok?: boolean; email?: string }> {
+): Promise<{ error?: string; ok?: boolean; email?: string; verified?: boolean }> {
 	const tsError = await verifyTurnstile(formData.get("turnstileToken"));
 	if (tsError) return { error: tsError };
 
@@ -92,30 +96,38 @@ export async function startRegister(
 	const [existing] = await db
 		.select({
 			id: users.id,
-			passwordHash: users.passwordHash,
 			emailVerified: users.emailVerified,
 		})
 		.from(users)
 		.where(eq(users.email, email))
 		.limit(1);
 
-	if (existing) {
-		if (existing.emailVerified) {
-			return { error: "该邮箱已被注册,请直接登录" };
-		}
-		// 存在未验证的同邮箱账号:允许重走验证流程(覆盖资料与密码)
-		await db
-			.update(users)
-			.set({ name, passwordHash: await hashPassword(password) })
-			.where(eq(users.id, existing.id));
-	} else {
-		await db.insert(users).values({ name, email, passwordHash: await hashPassword(password) });
+	if (existing?.emailVerified) {
+		return { error: "该邮箱已被注册,请直接登录" };
 	}
 
-	const sendRes = await sendCode("register", email);
-	if (sendRes.error) return { error: sendRes.error };
+	// 验证开关关闭:注册即视为已验证;开启:置 NULL 走验证码流程
+	const emailVerified = verificationRequired() ? null : new Date();
+	const hash = await hashPassword(password);
+	if (existing) {
+		await db
+			.update(users)
+			.set({ name, passwordHash: hash, emailVerified })
+			.where(eq(users.id, existing.id));
+	} else {
+		await db
+			.insert(users)
+			.values({ name, email, passwordHash: hash, emailVerified });
+	}
 
-	return { ok: true, email };
+	if (verificationRequired()) {
+		const sendRes = await sendCode("register", email);
+		if (sendRes.error) return { error: sendRes.error };
+		return { ok: true, email };
+	}
+
+	await grantRegisterBonusSafe(email);
+	return { ok: true, email, verified: true };
 }
 
 // 重发验证码(不重复创建账号)
@@ -129,14 +141,13 @@ export async function resendEmailCode(
 	return { ok: true };
 }
 
-// 第二步:验证码校验 + 标记已验证 + 自动登录
+// 验证码校验 + 标记已验证;登录同样由客户端走 HTTP 端点完成
 export async function verifyRegisterCode(
 	formData: FormData,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; ok?: boolean }> {
 	const email = String(formData.get("email") ?? "").trim().toLowerCase();
-	const password = String(formData.get("password") ?? "");
 	const code = String(formData.get("code") ?? "");
-	if (!email || !password || !code) return { error: "参数不完整" };
+	if (!email || !code) return { error: "参数不完整" };
 
 	const check = await verifyCode("register", email, code);
 	if (!check.ok) return { error: "验证码错误或已过期" };
@@ -147,28 +158,6 @@ export async function verifyRegisterCode(
 		.set({ emailVerified: new Date() })
 		.where(eq(users.email, email));
 
-	// 注册奖励(按用户+原因+日期唯一索引去重,天然幂等)
-	try {
-		const [row] = await db
-			.select({ id: users.id })
-			.from(users)
-			.where(eq(users.email, email))
-			.limit(1);
-		if (row) {
-			const { grantRegisterBonus } = await import("@/server/points");
-			await grantRegisterBonus(row.id);
-		}
-	} catch (e) {
-		console.error("register bonus failed:", e);
-	}
-
-	try {
-		await signIn("credentials", { email, password, redirectTo: "/draw" });
-	} catch (e) {
-		if (e instanceof AuthError) {
-			return { error: "验证成功,但自动登录失败,请手动登录" };
-		}
-		throw e;
-	}
-	return {};
+	await grantRegisterBonusSafe(email);
+	return { ok: true };
 }

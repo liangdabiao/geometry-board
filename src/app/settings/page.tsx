@@ -4,6 +4,7 @@ import { getDb } from "@/server/db";
 import { users } from "@/server/db/schema";
 import { getBalance, listUserLedger } from "@/server/points";
 import { SiteHeader } from "@/components/site-header";
+import { logoutAction } from "@/app/draw/actions";
 import { SettingsClient } from "./settings-client";
 import { PointsCard } from "./points-card";
 
@@ -39,6 +40,7 @@ export default async function SettingsPage() {
 			<SiteHeader
 				user={{ name: user?.name, email: user?.email ?? session.user.email }}
 				isAdmin={isAdmin}
+				logoutAction={logoutAction}
 			/>
 			<main className="mx-auto w-full max-w-2xl flex-1 px-4 py-10">
 				<h1 className="text-2xl font-bold tracking-tight">个人设置</h1>

@@ -7,6 +7,7 @@ import { signAgentToken } from "@/lib/agent-token";
 import { SiteHeader } from "@/components/site-header";
 import { LoginCard } from "@/components/login-card";
 import { DrawWorkspace } from "./draw-workspace";
+import { logoutAction } from "./actions";
 
 // request-dependent (session + D1) — never prerender at build time
 export const dynamic = "force-dynamic";
@@ -55,7 +56,11 @@ export default async function DrawPage({
 
 	return (
 		<div className="flex h-screen flex-col overflow-hidden bg-background">
-			<SiteHeader user={{ name: user?.name, email: session.user.email }} isAdmin={isAdmin} />
+			<SiteHeader
+				user={{ name: user?.name, email: session.user.email }}
+				isAdmin={isAdmin}
+				logoutAction={logoutAction}
+			/>
 			<DrawWorkspace
 				userId={userId}
 				userName={user?.name ?? session.user.email ?? "friend"}

@@ -17,6 +17,9 @@
     "binding": "ASSETS"
   },
   "vars": {
+    // Auth.js v5 baseURL:必须显式指定,否则 RSC auth() 合成 http URL 导致
+    // cookie 名(__Secure- 前缀)与 handler 写入的不一致 → 会话永远读不到
+    "AUTH_URL": "https://geogebra.348349.xyz",
     // 每次发送 AI 作图请求消耗的积分(在 /api/llm-proxy 扣除)
     "DRAW_COST": "10",
     // comma-separated emails granted access to /admin (empty = no admins)
@@ -25,14 +28,19 @@
     // TURNSTILE_SECRET_KEY secret, the login/register form shows a Turnstile
     // widget. Remember to add this hostname to your Turnstile widget config.
     "TURNSTILE_SITE_KEY": "",
-    // mail provider for verification codes / password reset:
-    // "cloudflare" (send_email binding) | "resend" | "smtp"
-    "MAIL_PROVIDER": "resend",
-    // 348349.xyz 已在 Resend 验证通过(2026-12-19 API 发信实测成功)
+    // 邮箱验证码开关:"true" 才强制验证。当前 "false" = 注册即视为已验证并自动登录。
+    // 邮件服务就绪后改为 "true" 并重新部署即可。
+    "REQUIRE_EMAIL_VERIFICATION": "false",
+    // 邮件服务:cloudflare = Cloudflare Email Service(send_email 绑定)。
+    // 注意:Workers 禁止连 25/465/587 等邮件端口,裸 SMTP(nodemailer)无法在
+    // Workers 上使用,故选 cloudflare 而非 smtp/resend
+    "MAIL_PROVIDER": "cloudflare",
     "MAIL_FROM": "no-reply@348349.xyz",
     // DeepSeek(OpenAI 兼容)— Key 走 DEEPSEEK_API_KEY secret,不进浏览器
+    // 注意:官方 API 只有 deepseek-chat / deepseek-reasoner 两个模型名,
+    // "deepseek-flash" 是 EdgeOne Makers 免费通道的别名,官方 API 不认
     "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
-    "DEEPSEEK_MODEL": "deepseek-flash"
+    "DEEPSEEK_MODEL": "deepseek-chat"
   },
   // Cloudflare Email Service — outbound mail for verification/reset codes.
   "send_email": [

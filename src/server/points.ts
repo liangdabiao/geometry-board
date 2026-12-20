@@ -87,10 +87,13 @@ async function appendLedger(entry: {
 	day: string;
 	description?: string;
 }): Promise<boolean> {
+	// 注意: earn 去重是【部分唯一索引】(WHERE reason IN (...)),
+	// SQLite 要求 ON CONFLICT 不带 target 才能命中部分索引;
+	// 带 target 会抛 "does not match any unique index" 导致奖励永远发放失败
 	const inserted = await getDb()
 		.insert(pointsLedger)
 		.values(entry)
-		.onConflictDoNothing({ target: [pointsLedger.userId, pointsLedger.reason, pointsLedger.day] })
+		.onConflictDoNothing()
 		.returning({ id: pointsLedger.id });
 	return inserted.length > 0;
 }

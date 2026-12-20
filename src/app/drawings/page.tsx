@@ -3,6 +3,7 @@ import { auth } from "@/server/auth";
 import { getDb } from "@/server/db";
 import { drawings } from "@/server/db/schema";
 import { SiteHeader } from "@/components/site-header";
+import { logoutAction } from "@/app/draw/actions";
 import { DrawingsClient } from "./drawings-client";
 
 // request-dependent (session + D1) — never prerender at build time
@@ -36,7 +37,11 @@ export default async function DrawingsPage() {
 
 	return (
 		<div className="flex min-h-screen flex-col bg-background">
-			<SiteHeader user={{ name: session.user.name, email: session.user.email }} isAdmin={isAdmin} />
+			<SiteHeader
+				user={{ name: session.user.name, email: session.user.email }}
+				isAdmin={isAdmin}
+				logoutAction={logoutAction}
+			/>
 			<main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10">
 				<div className="flex items-center justify-between">
 					<div>

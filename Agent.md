@@ -80,6 +80,10 @@ Agent Worker(agent-cf-stack.348349.xyz)【独立部署】
     的 evalCommand 返回 false 但副作用生效,控制器靠这个正则把 false 当作正常。前缀后必须写
     `[A-Za-z]*(?:\s*\(|$)`,**不能写 `\b`**——前缀后紧跟字母没有单词边界,会让所有样式命令被判成失败、
     模型反复重发。回归测试:`node scripts/test-script-command.mjs`(改正则必须同步)。
+18. **聊天消息的 Markdown 排版在 `src/app/globals.css` 的 `.markdown` 规则里**:marked 已把
+    `##`/`**`/`-` 解析成 `<h2>`/`<strong>`/`<ul>`,但 Tailwind preflight 会把这些标签的
+    浏览器默认样式全部重置(字号继承、字重继承、去掉圆点),不显式补回就"看起来没渲染"。
+    原版靠浏览器默认样式,没有这段;别把标题/列表样式写回任意变体类里。
 
 ### 双 Worker 部署拓扑
 

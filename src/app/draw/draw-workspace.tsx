@@ -957,7 +957,7 @@ export function DrawWorkspace({
 											}`}
 										>
 											<div
-												className="[&_.katex-display]:my-3 [&_.katex]:text-[0.95em] [&_p]:my-2 [&_pre]:overflow-x-auto [&_pre]:bg-muted/60 [&_pre]:p-2"
+												className={`markdown ${m.role === "user" ? "markdown-on-accent" : ""}`}
 												dangerouslySetInnerHTML={{
 													__html: marked.parse(renderMath(preprocessMarkdown(m.content))) as string,
 												}}

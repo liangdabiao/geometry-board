@@ -72,7 +72,7 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 				return;
 			}
 			// 成功时 server action 内部已完成跳转
-			router.push("/chat");
+			router.push("/draw");
 			router.refresh();
 		} catch {
 			setPending(false);

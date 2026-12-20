@@ -61,7 +61,7 @@ export async function credentialsSignIn(
 		await signIn("credentials", {
 			email: formData.get("email"),
 			password: formData.get("password"),
-			redirectTo: "/chat",
+			redirectTo: "/draw",
 		});
 	} catch (e) {
 		// 登录失败(凭证错误)返回表单;NEXT_REDIRECT 必须继续抛出完成跳转
@@ -163,7 +163,7 @@ export async function verifyRegisterCode(
 	}
 
 	try {
-		await signIn("credentials", { email, password, redirectTo: "/chat" });
+		await signIn("credentials", { email, password, redirectTo: "/draw" });
 	} catch (e) {
 		if (e instanceof AuthError) {
 			return { error: "验证成功,但自动登录失败,请手动登录" };

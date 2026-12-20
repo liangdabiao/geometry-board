@@ -61,7 +61,7 @@ export async function resetPassword(
 	await db.update(users).set({ passwordHash }).where(eq(users.email, email));
 
 	try {
-		await signIn("credentials", { email, password, redirectTo: "/chat" });
+		await signIn("credentials", { email, password, redirectTo: "/draw" });
 	} catch (e) {
 		if (e instanceof AuthError) {
 			return { error: "密码已重置,但自动登录失败,请手动登录" };

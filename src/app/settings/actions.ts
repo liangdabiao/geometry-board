@@ -28,7 +28,7 @@ export async function updateProfile(
 		.where(eq(users.id, session.user.id));
 
 	revalidatePath("/settings");
-	revalidatePath("/chat");
+	revalidatePath("/draw");
 	return { ok: true };
 }
 

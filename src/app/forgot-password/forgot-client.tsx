@@ -42,7 +42,7 @@ export function ForgotPasswordClient() {
 				setPending(false);
 				return;
 			}
-			router.push("/chat");
+			router.push("/draw");
 			router.refresh();
 		} catch {
 			setPending(false);
@@ -146,7 +146,7 @@ export function ForgotPasswordClient() {
 
 			<p className="mt-4 text-center text-xs text-muted-foreground">
 				想起来密码了?{" "}
-				<Link href="/chat" className="text-violet-500 hover:underline">
+				<Link href="/draw" className="text-violet-500 hover:underline">
 					直接登录
 				</Link>
 			</p>

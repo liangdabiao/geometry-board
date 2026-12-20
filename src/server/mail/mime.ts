@@ -12,6 +12,10 @@ export function encodeHeader(value: string): string {
 	return `=?UTF-8?B?${utf8ToBase64(value)}?=`;
 }
 
+// 发件人显示名:Resend 审核要求不得使用他人品牌(原 "Cloudflare SaaS Stack"
+// 被拒)。可用 env MAIL_FROM_NAME 覆盖,默认为本产品名。
+const SENDER_NAME = process.env.MAIL_FROM_NAME ?? "几何画板";
+
 export function buildMime(options: {
 	from: string;
 	to: string;
@@ -21,7 +25,7 @@ export function buildMime(options: {
 }): string {
 	const boundary = "----=_cf_mail_" + crypto.randomUUID().replaceAll("-", "");
 	const headers =
-		`From: ${encodeHeader("Cloudflare SaaS Stack")} <${options.from}>\r\n` +
+		`From: ${encodeHeader(SENDER_NAME)} <${options.from}>\r\n` +
 		`To: ${options.to}\r\n` +
 		`Subject: ${encodeHeader(options.subject)}\r\n` +
 		`MIME-Version: 1.0\r\n`;

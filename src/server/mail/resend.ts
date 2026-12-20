@@ -15,7 +15,10 @@ export class ResendProvider implements MailProvider {
 		const apiKey = process.env.MAIL_RESEND_API_KEY;
 		if (!apiKey) throw new Error("MAIL_RESEND_API_KEY 未配置");
 
-		const from = process.env.MAIL_FROM ?? "Cloudflare SaaS <onboarding@resend.dev>";
+		// 发件显示名:Resend 审核要求为本产品品牌,不得使用他人品牌
+		const senderName = process.env.MAIL_FROM_NAME ?? "几何画板";
+		const addr = process.env.MAIL_FROM ?? "onboarding@resend.dev";
+		const from = addr.includes("<") ? addr : `${senderName} <${addr}>`;
 		const res = await fetch("https://api.resend.com/emails", {
 			method: "POST",
 			headers: {

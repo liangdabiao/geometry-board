@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import {
 	resendEmailCode,
 	startRegister,
+	turnstileGate,
 	verifyRegisterCode,
 } from "@/app/draw/actions";
 
@@ -125,6 +126,18 @@ export function LoginCard({ githubEnabled, turnstileSiteKey }: LoginCardProps) {
 				router.push("/draw");
 				router.refresh();
 				return;
+			}
+
+			// 邮箱密码登录走 HTTP 端点(Auth.js 回调无 Turnstile 钩子),
+			// 启用 Turnstile 时先单独消费 token 完成服务端校验
+			if (turnstileSiteKey) {
+				const gate = await turnstileGate(tsToken ?? "");
+				if (gate.error) {
+					setError(gate.error);
+					setPending(false);
+					setTsReset((n) => n + 1);
+					return;
+				}
 			}
 
 			const login = await httpCredentialsSignIn(

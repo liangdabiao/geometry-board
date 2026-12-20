@@ -27,7 +27,10 @@
     // Turnstile site key (public). When set together with the
     // TURNSTILE_SECRET_KEY secret, the login/register form shows a Turnstile
     // widget. Remember to add this hostname to your Turnstile widget config.
-    "TURNSTILE_SITE_KEY": "",
+    // Turnstile 小组件 "348349.xyz (Spin)" 的 Site Key(公开键,可进仓库)。
+    // Secret 对应 TURNSTILE_SECRET_KEY secret;widget hostnames 含根域
+    // 348349.xyz,覆盖 geogebra.348349.xyz 与 cf-stack.348349.xyz
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAG3j_wnXIAnrWkhS",
     // 邮箱验证码开关:"true" 才强制验证。当前 "false" = 注册即视为已验证并自动登录。
     // 邮件服务就绪后改为 "true" 并重新部署即可。
     "REQUIRE_EMAIL_VERIFICATION": "false",

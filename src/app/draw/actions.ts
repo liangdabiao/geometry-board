@@ -74,6 +74,15 @@ async function verifyTurnstile(
 	return data.success ? null : "人机验证未通过,请刷新重试";
 }
 
+// 邮箱密码登录走 HTTP 端点(Auth.js 回调无 Turnstile 钩子),因此在调用前
+// 用本 action 单独消费 token 完成校验;未启用 Turnstile(无 SECRET)时直通。
+export async function turnstileGate(
+	token: string,
+): Promise<{ error?: string }> {
+	const err = await verifyTurnstile(token);
+	return err ? { error: err } : {};
+}
+
 // 注册:校验表单 → 创建账号 → (视开关)发验证码或直接视为已验证。
 // 登录由客户端走 Auth.js HTTP 端点(server action 内 signIn 在 OpenNext 下会挂起)。
 export async function startRegister(

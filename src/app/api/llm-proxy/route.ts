@@ -194,16 +194,59 @@ export async function POST(request: Request) {
 	let responseBody: ReadableStream<Uint8Array> | null = null;
 	if (upstream.body) {
 		const reader = upstream.body.getReader();
-		responseBody = new ReadableStream<Uint8Array>({
-			async pull(controller) {
-				const { done, value } = await reader.read();
-				if (done) controller.close();
-				else controller.enqueue(value);
-			},
-			cancel(reason) {
-				return reader.cancel(reason);
-			},
-		});
+		const isSSE = (upstream.headers.get("content-type") ?? "").includes("text/event-stream");
+		if (!isSSE) {
+			responseBody = new ReadableStream<Uint8Array>({
+				async pull(controller) {
+					const { done, value } = await reader.read();
+					if (done) controller.close();
+					else controller.enqueue(value);
+				},
+				cancel(reason) {
+					return reader.cancel(reason);
+				},
+			});
+		} else {
+			// SSE 心跳保活:模型长思考期间上游可能十几秒无数据,浏览器与
+			// 中间设备(代理/防火墙)会掐断"静默"连接,表现为前端无限挂起
+			// 直到超时。每 15s 发一行 SSE 注释(`: ka`,SDK 会忽略)保活。
+			const enc = new TextEncoder();
+			let heartbeat: ReturnType<typeof setInterval> | undefined;
+			responseBody = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(enc.encode(": ka\n\n"));
+					heartbeat = setInterval(() => {
+						try {
+							controller.enqueue(enc.encode(": ka\n\n"));
+						} catch {
+							if (heartbeat) clearInterval(heartbeat);
+						}
+					}, 15_000);
+					(async () => {
+						try {
+							for (;;) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								controller.enqueue(value);
+							}
+						} catch {
+							/* 上游中断:交给客户端超时处理 */
+						} finally {
+							if (heartbeat) clearInterval(heartbeat);
+							try {
+								controller.close();
+							} catch {
+								/* already closed */
+							}
+						}
+					})();
+				},
+				cancel() {
+					if (heartbeat) clearInterval(heartbeat);
+					return reader.cancel();
+				},
+			});
+		}
 	}
 
 	return new Response(responseBody, { status: upstream.status, headers: resHeaders });

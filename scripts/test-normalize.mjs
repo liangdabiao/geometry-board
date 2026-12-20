@@ -22,8 +22,9 @@ function isPlausibleCommand(piece) {
   if (m) return KNOWN.has(m[1]);
   return false;
 }
-function normalize(commands) {
+function normalizeGeoGebraCommandsDetailed(commands) {
   const out = [];
+  const skipped = [];
   for (const raw of commands) {
     let c = (raw ?? "").trim();
     if (!c) continue;
@@ -39,11 +40,11 @@ function normalize(commands) {
       if (!piece) continue;
       piece = applyAlias(piece);
       piece = piece.replace(/^SetOpacity\b/, "SetFilling");
-      if (!isPlausibleCommand(piece)) continue;
+      if (!isPlausibleCommand(piece)) { skipped.push(piece); continue; }
       out.push(piece);
     }
   }
-  return out;
+  return { commands: out, skipped };
 }
 
 // ── 应当被拦截的垃圾(模型杂音) ──
@@ -60,11 +61,11 @@ const valid = [
   "ang = Angle(B, A, C)", "E=(2,2)", "SetValue(a, 5)", "ShowLabel(f, false)",
   "Text(\"勾股定理\", (3, 5))", "Midpoint(A,B)", "SetFilling(poly, 0.3)",
 ];
-const got = normalize([...garbage, ...valid]);
+const { commands: got, skipped } = normalizeGeoGebraCommandsDetailed([...garbage, ...valid]);
 const gotSet = new Set(got);
-const leaked = got.filter((g) => garbage.some((x) => { const cleaned = normalize([x])[0]; return g === cleaned; }));
+const leaked = got.filter((g) => garbage.some((x) => { const cleaned = normalizeGeoGebraCommandsDetailed([x]).commands[0]; return g === cleaned; }));
 console.log("输出命令数:", got.length);
 console.log("泄漏(垃圾仍被执行):", JSON.stringify(leaked));
-const missingValid = valid.map((v) => normalize([v])[0]).filter((x) => !gotSet.has(x));
+const missingValid = valid.map((v) => normalizeGeoGebraCommandsDetailed([v]).commands[0]).filter((x) => !gotSet.has(x));
 console.log("误杀(合法被丢):", JSON.stringify(missingValid));
 console.log(got.join("\n"));

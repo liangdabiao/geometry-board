@@ -140,7 +140,8 @@ function convertLatex(c: string): string {
 const KNOWN_COMMANDS = new Set([
   // 点 / 基础构造
   "Point", "Midpoint", "Segment", "Line", "Ray", "Vector", "UnitVector",
-  "PerpendicularLine", "PerpendicularBisector", "ParallelLine", "AngleBisector",
+  "PerpendicularLine", "PerpendicularBisector", "PerpendicularFoot", "ParallelLine",
+  "AngleBisector", "ClosestPoint", "Slider", "SetAxesRatio",
   "Tangent", "Intersect", "Distance", "Slope", "Length", "Area", "Perimeter",
   "Circumference", "Radius",
   // 圆 / 圆锥曲线
@@ -183,7 +184,16 @@ function isPlausibleCommand(piece: string): boolean {
 }
 
 export function normalizeGeoGebraCommands(commands: string[]): string[] {
+  return normalizeGeoGebraCommandsDetailed(commands).commands;
+}
+
+/** 详细版:同时返回被白名单拦截的原始行,让模型在工具结果里看到哪些行没执行。 */
+export function normalizeGeoGebraCommandsDetailed(commands: string[]): {
+  commands: string[];
+  skipped: string[];
+} {
   const out: string[] = [];
+  const skipped: string[] = [];
   for (const raw of commands) {
     let c = (raw ?? "").trim();
     if (!c) continue;
@@ -201,9 +211,12 @@ export function normalizeGeoGebraCommands(commands: string[]): string[] {
       if (!piece) continue;
       piece = applyAlias(piece);
       piece = piece.replace(/^SetOpacity\b/, "SetFilling");
-      if (!isPlausibleCommand(piece)) continue;
+      if (!isPlausibleCommand(piece)) {
+        skipped.push(piece);
+        continue;
+      }
       out.push(piece);
     }
   }
-  return out;
+  return { commands: out, skipped };
 }

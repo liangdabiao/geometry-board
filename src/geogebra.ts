@@ -371,9 +371,18 @@ export async function mountGeoGebra(containerId: string): Promise<GeoGebraContro
         enableRightClick: true,
         enableShiftDragZoom: true,
         showFullscreenButton: true,
+        // 关闭 GeoGebra 错误对话框(未定义变量等):失败命令已通过工具
+        // failed 数组报告给模型自纠错,弹窗只会打断用户
+        errorDialogsActive: false,
         perspective: "AG",
         appletOnLoad: (a: any) => {
           api = a;
+          // 关闭 GeoGebra 错误对话框:失败命令已通过工具 failed 数组报告给
+          // 模型自纠错;弹窗只会打断用户(如"未定义变量 T")
+          try {
+            if (typeof a.setErrorDialogsEnabled === "function") a.setErrorDialogsEnabled(false);
+          } catch { /* 旧版本无此 API */
+          }
           clearTimeout(timeout);
           resolve();
         },

@@ -22,7 +22,7 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
 
 export async function issueRunTicket(
 	userId: string,
-	ttlSeconds = 180,
+	ttlSeconds = 600,
 ): Promise<string> {
 	const secret = process.env.AUTH_SECRET ?? "";
 	const exp = Date.now() + ttlSeconds * 1000;

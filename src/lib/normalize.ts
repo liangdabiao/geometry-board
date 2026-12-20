@@ -131,7 +131,57 @@ function convertLatex(c: string): string {
  * - 按分号 / 换行拆分为独立命令（分号复合命令在 evalCommand 中会静默丢失后半段）
  * - 中文别名 → 英文命令
  * - SetOpacity → SetFilling
+ * - 白名单门禁：既非赋值语句、也不在已知命令表中的行直接跳过——
+ *   模型偶尔会把说明文字 / LaTeX 残片（如 `$\text{String}$`）混进命令数组,
+ *   evalCommand 会弹「未知的指令」对话框打断体验(历史 bug,勿回退)。
  */
+
+/** 常用 GeoGebra 命令白名单(英文,大小写敏感)。覆盖提示词速查表 + 常见扩展。 */
+const KNOWN_COMMANDS = new Set([
+  // 点 / 基础构造
+  "Point", "Midpoint", "Segment", "Line", "Ray", "Vector", "UnitVector",
+  "PerpendicularLine", "PerpendicularBisector", "ParallelLine", "AngleBisector",
+  "Tangent", "Intersect", "Distance", "Slope", "Length", "Area", "Perimeter",
+  "Circumference", "Radius",
+  // 圆 / 圆锥曲线
+  "Circle", "Arc", "Semicircle", "CircularArc", "CircularSector",
+  "Circumcircle", "CircumcircleArc", "Incircle", "Excircle", "Ellipse",
+  "Hyperbola", "Parabola", "Focus", "Directrix", "Asymptote",
+  // 角 / 三角形心
+  "Angle", "TriangleCenter", "IncircleCenter" /* 兼容别名写法 */,
+  // 多边形
+  "Polygon", "Polyline", "Triangle", "Quadrilateral", "RigidPolygon",
+  // 变换
+  "Rotate", "Reflect", "Translate", "Dilate", "Shear", "Stretch", "Invert",
+  // 函数 / 微积分
+  "Function", "If", "Derivative", "Integral", "NIntegral", "Sum", "Product",
+  "Sequence", "Root", "Roots", "Extremum", "Minimum", "Maximum",
+  "InflectionPoint", "Solve", "SolveODE", "Simplify", "Expand", "Factor",
+  "TaylorPolynomial", "Fit", "FitLine", "FitPoly", "FitExp", "BestFitLine",
+  "Locus",
+  // 文本 / 列表
+  "Text", "TableText", "FormulaText", "List", "Element",
+  // 样式 / 视图 / 对象管理
+  "SetColor", "SetBackgroundColor", "SetDynamicColor", "SetLineStyle",
+  "SetLineThickness", "SetPointStyle", "SetFilling", "SetLabelMode",
+  "ShowLabel", "SetCaption", "SetVisibleInView", "SetFixed", "SetTrace",
+  "ShowAxes", "ShowGrid", "SetPerspective", "CenterView", "ZoomIn",
+  "ZoomOut", "Pan", "SetActiveView", "Rename", "Delete", "SetValue",
+  "StartAnimation", "SetAnimation", "SetLevelOfDetail", "UpdateConstruction",
+]);
+
+/** 疑似合法命令形态判断:赋值(含函数定义)放行;命令调用要求名称在白名单。 */
+function isPlausibleCommand(piece: string): boolean {
+  // 赋值 / 函数定义:A=(0,0)、f(x)=x^2、ph = pi/4、R1 = Rotate(B, ang, A)
+  if (/^[A-Za-z\u0370-\u03FF][A-Za-z0-9\u0370-\u03FF_']*(\([^)]*\))?\s*=(?!=)/.test(piece)) {
+    return true;
+  }
+  // 直接命令调用:名称在白名单内
+  const m = /^([A-Za-z][A-Za-z0-9]*)\s*\(/.exec(piece);
+  if (m) return KNOWN_COMMANDS.has(m[1]);
+  return false;
+}
+
 export function normalizeGeoGebraCommands(commands: string[]): string[] {
   const out: string[] = [];
   for (const raw of commands) {
@@ -143,8 +193,15 @@ export function normalizeGeoGebraCommands(commands: string[]): string[] {
     for (let piece of c.split(/[\n;]/)) {
       piece = piece.trim();
       if (!piece) continue;
+      // 残留包裹符清理:$、\( \)、\[ \]、markdown 星号/反引号/井号、句尾标点
+      piece = piece.replace(/\\[()[\]]/g, "");
+      piece = piece.replace(/\$/g, "");
+      piece = piece.replace(/^[*_`\s]+/, "").replace(/[*_`]+$/, "").trim();
+      piece = piece.replace(/[。.:：;；,，]\s*$/, "").trim();
+      if (!piece) continue;
       piece = applyAlias(piece);
       piece = piece.replace(/^SetOpacity\b/, "SetFilling");
+      if (!isPlausibleCommand(piece)) continue;
       out.push(piece);
     }
   }

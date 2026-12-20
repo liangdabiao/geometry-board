@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "@/server/db";
-import { pointsConfig, pointsLedger } from "@/server/db/schema";
+import { accounts, pointsConfig, pointsLedger, users } from "@/server/db/schema";
 
 export type PointsReason =
 	| "register_bonus"
@@ -73,6 +73,97 @@ export async function listRecentLedger(limit = 50) {
 		.from(pointsLedger)
 		.orderBy(desc(pointsLedger.id))
 		.limit(limit);
+}
+
+/** 分页版流水(管理后台用):rows + 总数,便于上一页/下一页 */
+export async function listLedgerPaged(page: number, size = 30) {
+	const db = getDb();
+	const [countRow] = await db
+		.select({ total: sql<number>`count(*)`.mapWith(Number) })
+		.from(pointsLedger);
+	const rows = await db
+		.select({
+			id: pointsLedger.id,
+			userId: pointsLedger.userId,
+			amount: pointsLedger.amount,
+			reason: pointsLedger.reason,
+			day: pointsLedger.day,
+			description: pointsLedger.description,
+			createdAt: pointsLedger.createdAt,
+			userName: sql<string>`(select name from user where id = ${pointsLedger.userId})`,
+			userEmail: sql<string>`(select email from user where id = ${pointsLedger.userId})`,
+		})
+		.from(pointsLedger)
+		.orderBy(desc(pointsLedger.id))
+		.limit(size)
+		.offset(Math.max(0, page - 1) * size);
+	return { rows, total: countRow?.total ?? 0 };
+}
+
+export type AdminUserRow = {
+	id: string;
+	name: string | null;
+	email: string | null;
+	loginMethods: string[];
+	registeredDay: string | null; // 注册奖励日/首次使用日(UTC),无记录为 null
+	balance: number;
+	drawsToday: number;
+	lastActiveAt: number | null;
+};
+
+/** 管理后台用户详表:账号 + 登录方式 + 余额 + 今日作图 + 注册/活跃时间 */
+export async function listUsersDetailed(limit = 500): Promise<AdminUserRow[]> {
+	const db = getDb();
+	const day = new Date().toISOString().slice(0, 10);
+
+	const userRows = await db
+		.select({
+			id: users.id,
+			name: users.name,
+			email: users.email,
+			passwordHash: users.passwordHash,
+		})
+		.from(users)
+		.orderBy(desc(sql`rowid`))
+		.limit(limit);
+	const accountRows = await db
+		.select({ userId: accounts.userId, provider: accounts.provider })
+		.from(accounts);
+	const aggRows = await db
+		.select({
+			userId: pointsLedger.userId,
+			balance: sql<number>`coalesce(sum(${pointsLedger.amount}), 0)`.mapWith(Number),
+			drawsToday: sql<number>`sum(case when ${pointsLedger.reason} = 'draw_spend' and ${pointsLedger.day} = ${day} then 1 else 0 end)`.mapWith(Number),
+			registerDay: sql<string | null>`min(case when ${pointsLedger.reason} = 'register_bonus' then ${pointsLedger.day} end)`,
+			firstDay: sql<string | null>`min(${pointsLedger.day})`,
+			lastAt: sql<number | null>`max(${pointsLedger.createdAt})`.mapWith(Number),
+		})
+		.from(pointsLedger)
+		.groupBy(pointsLedger.userId);
+
+	const aggMap = new Map(aggRows.map((a) => [a.userId, a]));
+	const providerMap = new Map<string, string[]>();
+	for (const a of accountRows) {
+		const list = providerMap.get(a.userId) ?? [];
+		if (a.provider) list.push(String(a.provider));
+		providerMap.set(a.userId, list);
+	}
+
+	return userRows.map((u) => {
+		const a = aggMap.get(u.id);
+		const methods = [...(providerMap.get(u.id) ?? [])];
+		if (u.passwordHash) methods.push("email");
+		return {
+			id: u.id,
+			name: u.name,
+			email: u.email,
+			loginMethods: [...new Set(methods)],
+			registeredDay: a?.registerDay ?? a?.firstDay ?? null,
+			balance: a?.balance ?? 0,
+			drawsToday: a?.drawsToday ?? 0,
+			lastActiveAt: a?.lastAt ?? null,
+		};
+	});
 }
 
 /**

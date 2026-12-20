@@ -19,6 +19,7 @@ import {
 	type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { runChat, buildUserContent, stripImageParts } from "@/ai-client";
+import { beginDrawRun } from "./actions";
 import { mountGeoGebra, type GeoGebraController } from "@/geogebra";
 import type { ModelMessage } from "ai";
 import { prepareImage, MAX_IMAGES, type PreparedImage } from "@/lib/image";
@@ -625,10 +626,27 @@ export function DrawWorkspace({
 
 		let acc = "";
 		try {
+			// 一次发送只扣一次费,签发短期票据供工具循环内后续 step 免扣放行
+			const run = await beginDrawRun();
+			if (run.error) {
+				const errMsg = run.error;
+				if (typeof run.balance === "number") setBalance(run.balance);
+				patchMessage(aId, (m) => ({
+					...m,
+					content: m.content || errMsg,
+					activity: [...m.activity, `⚠ ${errMsg}`],
+					pending: false,
+				}));
+				setRunning(false);
+				return;
+			}
+			if (typeof run.balance === "number") setBalance(run.balance);
+
 			const result = runChat({
 				messages: core,
 				model: serverInfo?.model ?? "",
 				baseURL: serverInfo?.baseURL || undefined,
+				runTicket: run.ticket,
 				controller: ggb,
 			});
 			for await (const part of result.fullStream) {
@@ -648,18 +666,18 @@ export function DrawWorkspace({
 						activity: [...m.activity, "✓ 已写入画板"],
 					}));
 				} else if (part.type === "error") {
-					const msg = (part as { error?: { message?: string } }).error?.message ?? "未知错误";
+					const raw = (part as { error?: { message?: string } }).error?.message ?? "";
+					const msg = /abort|timeout|timed out/i.test(raw)
+						? "生成超时已停止,画板保留已绘制的图形;可直接重发一次"
+						: raw || "未知错误";
 					patchMessage(aId, (m) => ({ ...m, activity: [...m.activity, `⚠ ${msg}`] }));
-					if (/积分不足/.test(msg)) setBalance((b) => b);
 				}
 			}
 			if (!acc.trim()) acc = "(已完成作图)";
 			patchMessage(aId, (m) => ({ ...m, content: acc, pending: false }));
 			setCoreMessages([...core, { role: "assistant", content: acc }]);
-			// AI 作图完成 → 立即自动保存画板
+			// AI 作图完成 → 立即自动保存画板(计费已在 beginDrawRun 完成)
 			triggerSaveAfterAi();
-			// 每次发送消耗积分,用服务端余额校正本地显示
-			setBalance((b) => Math.max(0, b - 10));
 		} catch (e) {
 			const msg = (e as Error).message ?? String(e);
 			patchMessage(aId, (m) => ({

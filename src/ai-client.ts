@@ -108,19 +108,23 @@ const SYSTEM_PROMPT = `你是一名数学几何作图助手。用户会描述数
 数学公式用 $...$（行内）或 $$...$$（块级），不要用 (...) 或 [...] 代替。
 LaTeX 定界只作用于解释文字，命令本身永远不用 LaTeX。`;
 
-/** 把对大模型供应商的请求改写到本地代理。 */
-const proxyFetch = (input: any, init?: any): Promise<Response> => {
-  const target = typeof input === "string" ? input : (input as Request).url;
-  const headers = new Headers(init?.headers);
-  headers.set("x-target-url", target);
-  try {
-    const host = new URL(target).host;
-    if (host && host !== "api.openai.com") {
-      headers.set("x-custom-hostname", host);
-    }
-  } catch { /* ignore */ }
-  return fetch("/api/llm-proxy", { ...init, headers });
-};
+/** 构造一次运行的 proxy fetch:携带 beginDrawRun 签发的计费票据,
+ * 工具循环内每个 step 的 POST 都带上,llm-proxy 验票免重复扣费。 */
+function makeProxyFetch(runTicket: string) {
+  return (input: any, init?: any): Promise<Response> => {
+    const target = typeof input === "string" ? input : (input as Request).url;
+    const headers = new Headers(init?.headers);
+    headers.set("x-target-url", target);
+    if (runTicket) headers.set("x-draw-run", runTicket);
+    try {
+      const host = new URL(target).host;
+      if (host && host !== "api.openai.com") {
+        headers.set("x-custom-hostname", host);
+      }
+    } catch { /* ignore */ }
+    return fetch("/api/llm-proxy", { ...init, headers });
+  };
+}
 
 /** 构造一条可能带图片的 user 消息内容。 */
 export function buildUserContent(text: string, images: PreparedImage[]): UserContent {
@@ -162,17 +166,21 @@ export interface RunChatOptions {
   messages: ModelMessage[];
   model: string;
   baseURL?: string;
+  /** beginDrawRun 签发的计费票据:循环内每个 step 的请求都携带,免重复扣费 */
+  runTicket?: string;
   controller: GeoGebraController;
 }
 
 export function runChat(opts: RunChatOptions) {
   // Key 由 /api/llm-proxy 服务端注入,这里放占位符即可
-  const openai = createOpenAI({ apiKey: "server-injected", baseURL: opts.baseURL, fetch: proxyFetch as any });
+  const openai = createOpenAI({ apiKey: "server-injected", baseURL: opts.baseURL, fetch: makeProxyFetch(opts.runTicket ?? "") as any });
   return streamText({
     model: openai.chat(opts.model),
     system: SYSTEM_PROMPT,
     messages: opts.messages,
     stopWhen: stepCountIs(6),
+    // 总时长保护:DeepSeek 官方 API 偶发对大上下文响应极慢/挂起
+    abortSignal: AbortSignal.timeout(240_000),
     // 图片只在第一步发送：后续 step 已能从前文文本理解图片内容
     prepareStep: ({ stepNumber, messages }) =>
       stepNumber === 0 ? undefined : { messages: stripImageParts(messages) },
@@ -213,11 +221,16 @@ export function runChat(opts: RunChatOptions) {
           if (r.overwritten?.length) {
             notes.push(`这些名字此前已存在并被覆盖：${r.overwritten.join("、")}`);
           }
+          // 全量 XML 会随对象数膨胀,回灌导致后续 step 上下文过大(响应变慢/挂起):
+          // 失败时保留前 12KB 供模型自纠错;全部成功则只回对象清单
+          const names = opts.controller.inspectObjects().map((o) => o.name);
+          const xml = r.failed.length > 0 ? opts.controller.getXML().slice(0, 12000) : undefined;
           return {
             ok: r.ok,
             failed: r.failed,
             notes,
-            xml: opts.controller.getXML(),
+            objects: names,
+            ...(xml ? { xml, xmlTruncated: true } : {}),
           };
         },
       }),

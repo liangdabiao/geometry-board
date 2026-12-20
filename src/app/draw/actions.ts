@@ -1,11 +1,12 @@
 "use server";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { auth } from "@/server/auth";
 import { getDb } from "@/server/db";
-import { users } from "@/server/db/schema";
+import { pointsLedger, users } from "@/server/db/schema";
 import { hashPassword } from "@/lib/password";
 import { sendCode, verifyCode } from "@/server/verification";
 
@@ -81,6 +82,57 @@ export async function turnstileGate(
 ): Promise<{ error?: string }> {
 	const err = await verifyTurnstile(token);
 	return err ? { error: err } : {};
+}
+
+// 发送作图请求前的计费+票据:一次用户发送只扣一次费。工具循环内的
+// 后续 LLM 请求凭本票据在 llm-proxy 免扣放行(修复:此前每个 step 都扣
+// 10 分,余额不足时循环中途 402,图形画完但解释文字丢失)。
+export async function beginDrawRun(): Promise<{
+	error?: string;
+	ticket?: string;
+	balance?: number;
+}> {
+	const session = await auth();
+	const userId = session?.user?.id;
+	if (!userId) return { error: "请先登录后再使用 AI 作图" };
+
+	const cost = Number(process.env.DRAW_COST ?? "10");
+	if (!Number.isInteger(cost) || cost <= 0) {
+		return { error: "DRAW_COST 配置非法" };
+	}
+	const day = new Date().toISOString().slice(0, 10);
+	const db = getDb();
+	const [user] = await db
+		.select({ id: users.id })
+		.from(users)
+		.where(eq(users.id, userId))
+		.limit(1);
+	if (!user) return { error: "用户不存在" };
+
+	const [balanceRow] = await db
+		.select({
+			balance: sql<number>`coalesce(sum(${pointsLedger.amount}), 0)`.mapWith(Number),
+		})
+		.from(pointsLedger)
+		.where(eq(pointsLedger.userId, userId));
+	const balance = balanceRow?.balance ?? 0;
+	if (balance < cost) {
+		return {
+			error: `积分不足:本次作图需要 ${cost} 积分,当前余额 ${balance}。每日登录可领取积分。`,
+			balance,
+		};
+	}
+	await db.insert(pointsLedger).values({
+		userId,
+		amount: -cost,
+		reason: "draw_spend",
+		day,
+		description: "AI 几何作图",
+	});
+
+	const { issueRunTicket } = await import("@/server/draw-run");
+	const ticket = (process.env.AUTH_SECRET ?? "") ? await issueRunTicket(userId) : "";
+	return { ticket, balance: balance - cost };
 }
 
 // 注册:校验表单 → 创建账号 → (视开关)发验证码或直接视为已验证。

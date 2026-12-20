@@ -70,43 +70,54 @@ export async function POST(request: Request) {
 		return json({ error: "target host not allowed" }, 403);
 	}
 
-	// ── 积分扣费(每次 AI 发送) ──
-	const cost = Number(process.env.DRAW_COST ?? "10");
-	if (!Number.isInteger(cost) || cost <= 0) {
-		return json({ error: "DRAW_COST 配置非法" }, 500);
+	// ── 积分扣费(按"用户发送动作"扣一次) ──
+	// 工具循环(stopWhen: stepCountIs(6))内每个 step 都是一次 POST;
+	// 凭 beginDrawRun 签发的短期票据(x-draw-run)验票免扣,否则按原逻辑扣费
+	// (直接刷 proxy 的请求无票据,仍受积分墙保护)。
+	const runTicket = pick(request.headers, "x-draw-run");
+	let ticketValid = false;
+	if (runTicket) {
+		const { verifyRunTicket } = await import("@/server/draw-run");
+		ticketValid = await verifyRunTicket(runTicket, userId);
 	}
-	const day = new Date().toISOString().slice(0, 10);
-	const db = getDb();
-	const [user] = await db
-		.select({ id: users.id })
-		.from(users)
-		.where(eq(users.id, userId))
-		.limit(1);
-	if (!user) return json({ error: "用户不存在" }, 401);
+	if (!ticketValid) {
+		const cost = Number(process.env.DRAW_COST ?? "10");
+		if (!Number.isInteger(cost) || cost <= 0) {
+			return json({ error: "DRAW_COST 配置非法" }, 500);
+		}
+		const day = new Date().toISOString().slice(0, 10);
+		const db = getDb();
+		const [user] = await db
+			.select({ id: users.id })
+			.from(users)
+			.where(eq(users.id, userId))
+			.limit(1);
+		if (!user) return json({ error: "用户不存在" }, 401);
 
-	const [balanceRow] = await db
-		.select({
-			balance: sql<number>`coalesce(sum(${pointsLedger.amount}), 0)`.mapWith(Number),
-		})
-		.from(pointsLedger)
-		.where(eq(pointsLedger.userId, userId));
-	const balance = balanceRow?.balance ?? 0;
-	if (balance < cost) {
-		return json(
-			{
-				error: `积分不足:本次作图需要 ${cost} 积分,当前余额 ${balance}。每日登录可领取积分。`,
-				code: "insufficient_points",
-			},
-			402,
-		);
+		const [balanceRow] = await db
+			.select({
+				balance: sql<number>`coalesce(sum(${pointsLedger.amount}), 0)`.mapWith(Number),
+			})
+			.from(pointsLedger)
+			.where(eq(pointsLedger.userId, userId));
+		const balance = balanceRow?.balance ?? 0;
+		if (balance < cost) {
+			return json(
+				{
+					error: `积分不足:本次作图需要 ${cost} 积分,当前余额 ${balance}。每日登录可领取积分。`,
+					code: "insufficient_points",
+				},
+				402,
+			);
+		}
+		await db.insert(pointsLedger).values({
+			userId,
+			amount: -cost,
+			reason: "draw_spend",
+			day,
+			description: "AI 几何作图",
+		});
 	}
-	await db.insert(pointsLedger).values({
-		userId,
-		amount: -cost,
-		reason: "draw_spend",
-		day,
-		description: "AI 几何作图",
-	});
 
 	// ── 读取请求体(限高) ──
 	const declared = Number(pick(request.headers, "content-length") ?? "0");

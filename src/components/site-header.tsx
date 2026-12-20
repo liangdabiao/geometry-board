@@ -77,7 +77,7 @@ export function SiteHeader({ user, logoutAction, isAdmin }: SiteHeaderProps) {
 						</>
 					) : (
 						<Button size="sm" asChild>
-							<Link href="/chat">
+							<Link href="/draw">
 								<LogIn className="h-4 w-4" />
 								登录
 							</Link>
